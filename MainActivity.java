@@ -71,6 +71,7 @@ import java.nio.charset.StandardCharsets;
 import java.text.DecimalFormat;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -678,7 +679,8 @@ public class MainActivity extends Activity {
     String getProviderLabel(String key) {
         if (key == null || key.isEmpty()) return "";
         if (key.startsWith("sk-")) return "ChatGPT (OpenAI)";
-        return "Gemini AI";
+        String m = prefs.getString("cached_gemini_model", "").trim();
+        return m.isEmpty() ? "Gemini AI (Auto)" : "Gemini \u2022 " + m;
     }
 
     double getRateToMyr(String cur) {
@@ -947,7 +949,7 @@ public class MainActivity extends Activity {
         }
 
         if (aiThinking) {
-            TextView thinking = label("\u2728 ZUL AI sedang berpikir & menyiapkan jawaban...", 12, PURPLE_ACCENT, true);
+            TextView thinking = label("\u2728 ZUL AI sedang mencari server tercepat & menyiapkan jawaban...", 12, PURPLE_ACCENT, true);
             thinking.setBackground(roundedBg(Color.parseColor("#F5F3FF"), 16, Color.parseColor("#DDD6FE"), 1));
             thinking.setPadding(dp(14), dp(10), dp(14), dp(10));
             body.addView(thinking);
@@ -1006,7 +1008,7 @@ public class MainActivity extends Activity {
         mainScroll.post(() -> mainScroll.fullScroll(View.FOCUS_DOWN));
     }
 
-    // ==================== ZUL AI OMNI CLOUD ENGINE (GEMINI + CHATGPT) ====================
+    // ==================== ZUL AI OMNI CLOUD ENGINE (AUTO-SWITCH GEMINI + CHATGPT) ====================
 
     void sendOmniPrompt(String userText) {
         saveChatMessage("user", userText);
@@ -1039,7 +1041,7 @@ public class MainActivity extends Activity {
 
     List<ChatMsg> buildCleanHistory(List<ChatMsg> history) {
         List<ChatMsg> clean = new ArrayList<>();
-        int start = Math.max(0, history.size() - 12);
+        int start = Math.max(0, history.size() - 10);
         for (int i = start; i < history.size(); i++) {
             ChatMsg m = history.get(i);
             if (!"user".equals(m.role) && (m.text.startsWith("Gagal terhubung")
@@ -1095,46 +1097,69 @@ public class MainActivity extends Activity {
         if (key.startsWith("sk-")) {
             return callOpenAiApi(key, sysPrompt, cleanHistory);
         }
-        return callGeminiWithAutoModel(key, sysPrompt, cleanHistory);
+        return callGeminiWithAutoSwitch(key, sysPrompt, cleanHistory);
     }
 
-    String callGeminiWithAutoModel(String apiKey, String sysPrompt, List<ChatMsg> history) {
-        String model = prefs.getString("cached_gemini_model", "gemini-3.8-flash");
-        String res = callGeminiModel(apiKey, model, sysPrompt, history);
-        if ("__MODEL_404__".equals(res)) {
-            String discovered = discoverGeminiModel(apiKey);
-            if (discovered != null && !discovered.isEmpty() && !discovered.equals(model)) {
-                prefs.edit().putString("cached_gemini_model", discovered).apply();
-                res = callGeminiModel(apiKey, discovered, sysPrompt, history);
+    String callGeminiWithAutoSwitch(String apiKey, String sysPrompt, List<ChatMsg> history) {
+        String cached = prefs.getString("cached_gemini_model", "").trim();
+        List<String> tried = new ArrayList<>();
+        String lastError = "Tidak ada koneksi internet atau server Gemini sedang sibuk.";
+
+        // 1. Coba model tersimpan yang sebelumnya berhasil
+        if (!cached.isEmpty()) {
+            tried.add(cached);
+            ModelCallResult r = callGeminiModel(apiKey, cached, sysPrompt, history);
+            if (r.ok) return r.text;
+            lastError = r.text;
+            if (!r.retryOtherModel) return r.text;
+        }
+
+        // 2. Ambil daftar model aktif dari akun Google (prioritas Flash-Lite lalu Flash)
+        List<String> discovered = discoverGeminiModels(apiKey);
+        if (discovered.isEmpty()) {
+            discovered.add("gemini-3.8-flash");
+        }
+
+        int attempts = 0;
+        for (String model : discovered) {
+            if (tried.contains(model)) continue;
+            tried.add(model);
+            attempts++;
+            ModelCallResult r = callGeminiModel(apiKey, model, sysPrompt, history);
+            if (r.ok) {
+                prefs.edit().putString("cached_gemini_model", model).apply();
+                return r.text;
             }
+            lastError = r.text;
+            if (!r.retryOtherModel) return r.text;
+            if (attempts >= 4) break;
         }
-        if ("__MODEL_404__".equals(res)) {
-            res = "Gagal terhubung ke Gemini AI (404): Model AI tidak ditemukan untuk kunci ini. Coba buat API Key baru di aistudio.google.com/apikey.";
-        }
-        return res;
+
+        return lastError + "\n\n(Model dicoba: " + joinList(tried) + ")";
     }
 
-    String discoverGeminiModel(String apiKey) {
+    List<String> discoverGeminiModels(String apiKey) {
+        List<String> liteList = new ArrayList<>();
+        List<String> flashList = new ArrayList<>();
+        List<String> otherList = new ArrayList<>();
         HttpURLConnection conn = null;
         try {
             System.setProperty("http.keepAlive", "false");
             URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models?key=" + apiKey);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("GET");
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(20000);
+            conn.setConnectTimeout(12000);
+            conn.setReadTimeout(15000);
             conn.setUseCaches(false);
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("Connection", "close");
-            conn.setRequestProperty("User-Agent", "ZULWALLET/3.1 (Android)");
+            conn.setRequestProperty("User-Agent", "ZULWALLET/3.2 (Android)");
 
             int code = conn.getResponseCode();
             if (code >= 200 && code < 300) {
                 String resp = readStream(conn.getInputStream());
                 JSONArray models = new JSONObject(resp).optJSONArray("models");
                 if (models != null) {
-                    String bestFlash = null;
-                    String anyGemini = null;
                     for (int i = 0; i < models.length(); i++) {
                         JSONObject obj = models.getJSONObject(i);
                         String name = obj.optString("name", "");
@@ -1151,95 +1176,102 @@ public class MainActivity extends Activity {
                         if (!canGen || !name.startsWith("models/gemini")) continue;
                         String shortName = name.substring("models/".length());
                         String low = shortName.toLowerCase(Locale.US);
-                        if (low.contains("image") || low.contains("tts") || low.contains("audio") || low.contains("embedding")) continue;
-                        anyGemini = shortName;
-                        if (low.contains("flash") && !low.contains("lite")) {
-                            bestFlash = shortName;
+                        if (low.contains("image") || low.contains("tts") || low.contains("audio")
+                                || low.contains("embedding") || low.contains("vision")
+                                || low.contains("robotics") || low.contains("computer-use")
+                                || low.contains("deep-research") || low.contains("aqa")
+                                || low.contains("veo") || low.contains("imagen")) {
+                            continue;
+                        }
+                        if (low.contains("flash") && low.contains("lite")) {
+                            liteList.add(shortName);
+                        } else if (low.contains("flash")) {
+                            flashList.add(shortName);
+                        } else {
+                            otherList.add(shortName);
                         }
                     }
-                    if (bestFlash != null) return bestFlash;
-                    if (anyGemini != null) return anyGemini;
                 }
             }
         } catch (Exception ignored) {
         } finally {
             if (conn != null) conn.disconnect();
         }
-        return null;
+        Collections.sort(liteList, Collections.reverseOrder());
+        Collections.sort(flashList, Collections.reverseOrder());
+        Collections.sort(otherList, Collections.reverseOrder());
+
+        List<String> ranked = new ArrayList<>();
+        ranked.addAll(liteList);
+        ranked.addAll(flashList);
+        ranked.addAll(otherList);
+        return ranked;
     }
 
-    String callGeminiModel(String apiKey, String model, String sysPrompt, List<ChatMsg> history) {
-        String lastErr = "Tidak ada koneksi internet atau server sedang sibuk.";
-        for (int attempt = 1; attempt <= 2; attempt++) {
-            HttpURLConnection conn = null;
-            try {
-                System.setProperty("http.keepAlive", "false");
-                URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + apiKey);
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(20000);
-                conn.setReadTimeout(60000);
-                conn.setDoOutput(true);
-                conn.setUseCaches(false);
-                conn.setRequestProperty("Content-Type", "application/json");
-                conn.setRequestProperty("Accept", "application/json");
-                conn.setRequestProperty("Connection", "close");
-                conn.setRequestProperty("User-Agent", "ZULWALLET/3.1 (Android)");
+    ModelCallResult callGeminiModel(String apiKey, String model, String sysPrompt, List<ChatMsg> history) {
+        HttpURLConnection conn = null;
+        try {
+            System.setProperty("http.keepAlive", "false");
+            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + apiKey);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(12000);
+            conn.setReadTimeout(22000);
+            conn.setDoOutput(true);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("Connection", "close");
+            conn.setRequestProperty("User-Agent", "ZULWALLET/3.2 (Android)");
 
-                JSONObject root = new JSONObject();
-                JSONObject sysPart = new JSONObject().put("text", sysPrompt);
-                root.put("system_instruction", new JSONObject().put("parts", new JSONArray().put(sysPart)));
+            JSONObject root = new JSONObject();
+            JSONObject sysPart = new JSONObject().put("text", sysPrompt);
+            root.put("system_instruction", new JSONObject().put("parts", new JSONArray().put(sysPart)));
 
-                JSONArray contents = new JSONArray();
-                for (ChatMsg m : history) {
-                    JSONObject item = new JSONObject();
-                    item.put("role", "user".equals(m.role) ? "user" : "model");
-                    item.put("parts", new JSONArray().put(new JSONObject().put("text", m.text)));
-                    contents.put(item);
-                }
-                root.put("contents", contents);
+            JSONArray contents = new JSONArray();
+            for (ChatMsg m : history) {
+                JSONObject item = new JSONObject();
+                item.put("role", "user".equals(m.role) ? "user" : "model");
+                item.put("parts", new JSONArray().put(new JSONObject().put("text", m.text)));
+                contents.put(item);
+            }
+            root.put("contents", contents);
 
-                byte[] outBytes = root.toString().getBytes(StandardCharsets.UTF_8);
-                conn.setFixedLengthStreamingMode(outBytes.length);
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(outBytes);
-                    os.flush();
-                }
+            byte[] outBytes = root.toString().getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(outBytes.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(outBytes);
+                os.flush();
+            }
 
-                int code = conn.getResponseCode();
-                String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-                if (code >= 200 && code < 300) {
-                    JSONObject json = new JSONObject(resp);
-                    JSONArray cands = json.optJSONArray("candidates");
-                    if (cands != null && cands.length() > 0) {
-                        JSONObject content = cands.getJSONObject(0).optJSONObject("content");
-                        if (content != null) {
-                            JSONArray parts = content.optJSONArray("parts");
-                            if (parts != null && parts.length() > 0) {
-                                return parts.getJSONObject(0).optString("text", "Maaf, tidak ada jawaban.");
-                            }
+            int code = conn.getResponseCode();
+            String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+            if (code >= 200 && code < 300) {
+                JSONObject json = new JSONObject(resp);
+                JSONArray cands = json.optJSONArray("candidates");
+                if (cands != null && cands.length() > 0) {
+                    JSONObject content = cands.getJSONObject(0).optJSONObject("content");
+                    if (content != null) {
+                        JSONArray parts = content.optJSONArray("parts");
+                        if (parts != null && parts.length() > 0) {
+                            return new ModelCallResult(true, false, parts.getJSONObject(0).optString("text", "Maaf, tidak ada jawaban."));
                         }
                     }
-                    return "ZUL AI tidak mendapat respons. Coba kirim ulang.";
                 }
-                if (code == 404) {
-                    return "__MODEL_404__";
-                }
-                String err = resp;
-                try { err = new JSONObject(resp).getJSONObject("error").optString("message", resp); } catch (Exception ignored) {}
-                return "Gagal terhubung ke Gemini AI (" + code + "): " + err;
-            } catch (IOException e) {
-                lastErr = "Tidak ada koneksi internet atau server sedang sibuk.\nDetail: " + e.getMessage();
-                if (attempt == 1) {
-                    try { Thread.sleep(800); } catch (InterruptedException ignored) {}
-                }
-            } catch (Exception e) {
-                return "Gagal memproses respons Gemini AI: " + e.getMessage();
-            } finally {
-                if (conn != null) conn.disconnect();
+                return new ModelCallResult(false, true, "ZUL AI tidak mendapat respons dari " + model + ".");
             }
+
+            String err = resp;
+            try { err = new JSONObject(resp).getJSONObject("error").optString("message", resp); } catch (Exception ignored) {}
+            boolean canSwitch = (code == 404 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504);
+            return new ModelCallResult(false, canSwitch, "Gagal terhubung ke Gemini AI (" + code + "): " + err);
+        } catch (IOException e) {
+            return new ModelCallResult(false, true, "Tidak ada koneksi internet atau server sedang sibuk.\nDetail: " + e.getMessage());
+        } catch (Exception e) {
+            return new ModelCallResult(false, false, "Gagal memproses respons Gemini AI: " + e.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
         }
-        return lastErr;
     }
 
     String callOpenAiApi(String apiKey, String sysPrompt, List<ChatMsg> history) {
@@ -1251,15 +1283,15 @@ public class MainActivity extends Activity {
                 URL url = new URL("https://api.openai.com/v1/chat/completions");
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("POST");
-                conn.setConnectTimeout(20000);
-                conn.setReadTimeout(60000);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
                 conn.setDoOutput(true);
                 conn.setUseCaches(false);
                 conn.setRequestProperty("Content-Type", "application/json");
                 conn.setRequestProperty("Accept", "application/json");
                 conn.setRequestProperty("Authorization", "Bearer " + apiKey);
                 conn.setRequestProperty("Connection", "close");
-                conn.setRequestProperty("User-Agent", "ZULWALLET/3.1 (Android)");
+                conn.setRequestProperty("User-Agent", "ZULWALLET/3.2 (Android)");
 
                 JSONArray msgs = new JSONArray();
                 msgs.put(new JSONObject().put("role", "system").put("content", sysPrompt));
@@ -1298,7 +1330,7 @@ public class MainActivity extends Activity {
             } catch (IOException e) {
                 lastErr = "Tidak ada koneksi internet atau server ChatGPT sedang sibuk.\nDetail: " + e.getMessage();
                 if (attempt == 1) {
-                    try { Thread.sleep(800); } catch (InterruptedException ignored) {}
+                    try { Thread.sleep(700); } catch (InterruptedException ignored) {}
                 }
             } catch (Exception e) {
                 return "Gagal memproses respons ChatGPT: " + e.getMessage();
@@ -1307,6 +1339,15 @@ public class MainActivity extends Activity {
             }
         }
         return lastErr;
+    }
+
+    String joinList(List<String> list) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(list.get(i));
+        }
+        return sb.toString();
     }
 
     String readStream(InputStream is) {
@@ -1474,7 +1515,7 @@ public class MainActivity extends Activity {
     String runBasicOfflineFallback(String raw) {
         return "Otak ZUL AI Omni belum diaktivasi.\n\n"
                 + "Agar ZUL AI bisa menjawab dan melakukan APA SAJA tanpa batas:\n"
-                + "1. Buka tab Profile \u2192 Aktivasi ZUL AI Omni lalu tempel API Key Gemini (AIza...) atau ChatGPT (sk-...), ATAU\n"
+                + "1. Buka tab Profile \u2192 Aktivasi ZUL AI (Gemini / ChatGPT) lalu tempel API Key Gemini (AIza...) atau ChatGPT (sk-...), ATAU\n"
                 + "2. Simpan kuncinya di GitHub Secrets dengan nama ZUL_AI_KEY lalu build ulang.";
     }
 
@@ -1958,7 +1999,7 @@ public class MainActivity extends Activity {
                 IconView.TYPE_EXPORT, PURPLE_ACCENT, v -> exportSummary(summary)
         ));
 
-        TextView ver = label("ZULWALLET 3.1 \u2022 Gemini & ChatGPT Ready", 11, TEXT_SECONDARY, false);
+        TextView ver = label("ZULWALLET 3.2 \u2022 Auto-Switch Gemini & ChatGPT", 11, TEXT_SECONDARY, false);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0, dp(18), 0, dp(8));
         body.addView(ver);
@@ -2907,6 +2948,18 @@ public class MainActivity extends Activity {
                 ? new DecimalFormat("#,##0")
                 : new DecimalFormat("#,##0.00");
         return symbolFor(cur) + df.format(amount);
+    }
+
+    static class ModelCallResult {
+        boolean ok;
+        boolean retryOtherModel;
+        String text;
+
+        ModelCallResult(boolean ok, boolean retryOtherModel, String text) {
+            this.ok = ok;
+            this.retryOtherModel = retryOtherModel;
+            this.text = text;
+        }
     }
 
     static class WalletSummary {
