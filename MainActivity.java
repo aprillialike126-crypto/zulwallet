@@ -1,5 +1,10 @@
 package com.zulwallet.app;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.ContentValues;
@@ -30,6 +35,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
@@ -129,7 +136,7 @@ public class MainActivity extends Activity {
             appShell.setOnApplyWindowInsetsListener((v, insets) -> {
                 statusBarInset = insets.getSystemWindowInsetTop();
                 navBarInset = insets.getSystemWindowInsetBottom();
-                render();
+                if (pinUnlocked) render();
                 return insets;
             });
         } else {
@@ -139,12 +146,11 @@ public class MainActivity extends Activity {
         setContentView(appShell);
 
         String savedPin = prefs.getString("pin_code", "");
-        if (!savedPin.isEmpty() && !pinUnlocked) {
-            showPinLockScreen();
-        } else {
+        if (savedPin.isEmpty()) {
             pinUnlocked = true;
             render();
         }
+        showSplashAnimation(!savedPin.isEmpty());
     }
 
     @SuppressWarnings("deprecation")
@@ -156,6 +162,169 @@ public class MainActivity extends Activity {
         } else {
             super.onBackPressed();
         }
+    }
+
+    // ==================== INTRO / SPLASH ANIMATION ====================
+
+    void showSplashAnimation(boolean requirePinAfter) {
+        FrameLayout splash = new FrameLayout(this);
+        splash.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        splash.setBackground(gradientBg(
+                new int[]{
+                        Color.parseColor("#0B1120"),
+                        Color.parseColor("#1E3A8A"),
+                        Color.parseColor("#4C1D95")
+                },
+                0, GradientDrawable.Orientation.TL_BR
+        ));
+        splash.setClickable(true);
+        splash.setFocusable(true);
+
+        LinearLayout centerBox = column();
+        centerBox.setGravity(Gravity.CENTER);
+        centerBox.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        // Logo + Pulse Ring Stack
+        FrameLayout logoStack = new FrameLayout(this);
+        logoStack.setLayoutParams(new LinearLayout.LayoutParams(dp(150), dp(150)));
+
+        View pulseRing = new View(this);
+        FrameLayout.LayoutParams prLp = new FrameLayout.LayoutParams(dp(100), dp(100), Gravity.CENTER);
+        pulseRing.setLayoutParams(prLp);
+        pulseRing.setBackground(roundedBg(Color.TRANSPARENT, 80, Color.parseColor("#8060A5FA"), 2));
+        pulseRing.setAlpha(0f);
+        logoStack.addView(pulseRing);
+
+        FrameLayout glassBadge = new FrameLayout(this);
+        glassBadge.setLayoutParams(new FrameLayout.LayoutParams(dp(96), dp(96), Gravity.CENTER));
+        glassBadge.setBackground(roundedBg(Color.parseColor("#24FFFFFF"), 30, Color.parseColor("#66FFFFFF"), 1));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            glassBadge.setElevation(dp(10));
+        }
+
+        IconView walletLogo = new IconView(this, IconView.TYPE_WALLET, Color.WHITE, Color.TRANSPARENT);
+        walletLogo.setLayoutParams(new FrameLayout.LayoutParams(dp(58), dp(58), Gravity.CENTER));
+        glassBadge.addView(walletLogo);
+
+        glassBadge.setScaleX(0.45f);
+        glassBadge.setScaleY(0.45f);
+        glassBadge.setAlpha(0f);
+        logoStack.addView(glassBadge);
+        centerBox.addView(logoStack);
+
+        // App Title
+        TextView title = label("ZULWALLET", 26, Color.WHITE, true);
+        title.setLetterSpacing(0.14f);
+        title.setAlpha(0f);
+        title.setTranslationY(dp(18));
+        LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        tLp.topMargin = dp(8);
+        title.setLayoutParams(tLp);
+        centerBox.addView(title);
+
+        // Subtitle
+        TextView sub = label("Dompet Keuangan Modern", 13, Color.parseColor("#BFDBFE"), false);
+        sub.setAlpha(0f);
+        sub.setTranslationY(dp(14));
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        sLp.topMargin = dp(6);
+        sub.setLayoutParams(sLp);
+        centerBox.addView(sub);
+
+        // Sleek Loading Bar
+        FrameLayout barTrack = new FrameLayout(this);
+        LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(dp(160), dp(5));
+        btLp.topMargin = dp(28);
+        barTrack.setLayoutParams(btLp);
+        barTrack.setBackground(roundedBg(Color.parseColor("#29FFFFFF"), 20, 0, 0));
+        barTrack.setAlpha(0f);
+
+        View barFill = new View(this);
+        barFill.setLayoutParams(new FrameLayout.LayoutParams(dp(160), ViewGroup.LayoutParams.MATCH_PARENT));
+        barFill.setBackground(gradientBg(
+                new int[]{Color.parseColor("#34D399"), Color.parseColor("#38BDF8"), Color.parseColor("#A78BFA")},
+                20, GradientDrawable.Orientation.LEFT_RIGHT
+        ));
+        barFill.setPivotX(0f);
+        barFill.setScaleX(0f);
+        barTrack.addView(barFill);
+        centerBox.addView(barTrack);
+
+        splash.addView(centerBox);
+        appShell.addView(splash);
+
+        // 1. Logo spring pop-in
+        ObjectAnimator logoAnim = ObjectAnimator.ofPropertyValuesHolder(
+                glassBadge,
+                PropertyValuesHolder.ofFloat("scaleX", 0.45f, 1f),
+                PropertyValuesHolder.ofFloat("scaleY", 0.45f, 1f),
+                PropertyValuesHolder.ofFloat("alpha", 0f, 1f)
+        );
+        logoAnim.setDuration(620);
+        logoAnim.setInterpolator(new OvershootInterpolator(1.6f));
+        logoAnim.start();
+
+        // 2. Pulse ring wave
+        ObjectAnimator pulseAnim = ObjectAnimator.ofPropertyValuesHolder(
+                pulseRing,
+                PropertyValuesHolder.ofFloat("scaleX", 0.9f, 1.55f),
+                PropertyValuesHolder.ofFloat("scaleY", 0.9f, 1.55f),
+                PropertyValuesHolder.ofFloat("alpha", 0.85f, 0f)
+        );
+        pulseAnim.setStartDelay(220);
+        pulseAnim.setDuration(950);
+        pulseAnim.setInterpolator(new DecelerateInterpolator());
+        pulseAnim.start();
+
+        // 3. Title & subtitle staggered slide-up
+        title.animate().alpha(1f).translationY(0f).setStartDelay(260).setDuration(460)
+                .setInterpolator(new DecelerateInterpolator()).start();
+        sub.animate().alpha(1f).translationY(0f).setStartDelay(420).setDuration(440)
+                .setInterpolator(new DecelerateInterpolator()).start();
+
+        // 4. Progress bar fill
+        barTrack.animate().alpha(1f).setStartDelay(400).setDuration(250).start();
+        ObjectAnimator barAnim = ObjectAnimator.ofFloat(barFill, "scaleX", 0f, 1f);
+        barAnim.setStartDelay(450);
+        barAnim.setDuration(950);
+        barAnim.setInterpolator(new DecelerateInterpolator(1.5f));
+        barAnim.start();
+
+        // 5. Smooth zoom-fade exit & reveal app
+        splash.postDelayed(() -> {
+            if (requirePinAfter && !pinUnlocked) {
+                showPinLockScreen();
+                if (pinOverlay != null) {
+                    appShell.bringChildToFront(splash);
+                }
+            } else {
+                mainColumn.setAlpha(0f);
+                mainColumn.setTranslationY(dp(16));
+                mainColumn.animate().alpha(1f).translationY(0f).setDuration(360)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+            }
+
+            splash.animate()
+                    .alpha(0f)
+                    .scaleX(1.08f)
+                    .scaleY(1.08f)
+                    .setDuration(400)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .setListener(new AnimatorListenerAdapter() {
+                        @Override
+                        public void onAnimationEnd(Animator animation) {
+                            appShell.removeView(splash);
+                        }
+                    }).start();
+        }, 1550);
     }
 
     // ==================== GLASSMORPHISM DIALOG ENGINE ====================
@@ -177,7 +346,6 @@ public class MainActivity extends Activity {
         LinearLayout outer = column();
         outer.setPadding(dp(18), dp(18), dp(18), dp(18));
 
-        // Frosted Glass Container
         LinearLayout glass = column();
         GradientDrawable glassBg = new GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
@@ -195,7 +363,6 @@ public class MainActivity extends Activity {
             glass.setElevation(dp(16));
         }
 
-        // Top glass handle bar
         View handle = new View(this);
         LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(42), dp(4));
         hlp.gravity = Gravity.CENTER_HORIZONTAL;
@@ -204,7 +371,6 @@ public class MainActivity extends Activity {
         handle.setBackground(roundedBg(Color.parseColor("#44FFFFFF"), 20, 0, 0));
         glass.addView(handle);
 
-        // Title & subtitle
         if (title != null && !title.isEmpty()) {
             glass.addView(label(title, 18, Color.WHITE, true));
         }
@@ -214,7 +380,6 @@ public class MainActivity extends Activity {
             glass.addView(sub);
         }
 
-        // Scrollable content area
         ScrollView contentScroll = new ScrollView(this);
         LinearLayout.LayoutParams cslp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -224,7 +389,6 @@ public class MainActivity extends Activity {
         contentScroll.addView(content);
         glass.addView(contentScroll);
 
-        // Action buttons row
         if (primaryText != null || neutralText != null) {
             LinearLayout btnRow = row();
             LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(
@@ -291,7 +455,6 @@ public class MainActivity extends Activity {
             }
         }
 
-        // Smooth pop-in animation
         glass.setAlpha(0f);
         glass.setScaleX(0.92f);
         glass.setScaleY(0.92f);
@@ -711,7 +874,7 @@ public class MainActivity extends Activity {
         top.addView(txt);
         card.addView(top);
 
-        card.addView(progressBar((int) pct, GREEN_ACCENT));
+        card.addView(progressBar((int) pct, GREEN_ACCENT, false));
         TextView pctLbl = label(String.format(Locale.getDefault(), "%.0f%% tercapai", pct), 10, GREEN_ACCENT, true);
         pctLbl.setPadding(0, dp(4), 0, 0);
         card.addView(pctLbl);
@@ -742,21 +905,23 @@ public class MainActivity extends Activity {
         top.addView(txt);
         card.addView(top);
 
-        card.addView(progressBar((int) pct, barColor));
+        card.addView(progressBar((int) pct, barColor, false));
         TextView pctLbl = label(String.format(Locale.getDefault(), "%.0f%% terpakai", pct), 10, barColor, true);
         pctLbl.setPadding(0, dp(4), 0, 0);
         card.addView(pctLbl);
         return card;
     }
 
-    View progressBar(int percent, int color) {
+    View progressBar(int percent, int color, boolean darkBg) {
         FrameLayout track = new FrameLayout(this);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(6)
         );
         tlp.topMargin = dp(10);
         track.setLayoutParams(tlp);
-        track.setBackground(roundedBg(Color.parseColor("#33FFFFFF"), 20, 0, 0));
+        track.setBackground(roundedBg(
+                Color.parseColor(darkBg ? "#33FFFFFF" : "#E2E8F0"), 20, 0, 0
+        ));
 
         LinearLayout fillWrap = row();
         fillWrap.setLayoutParams(new FrameLayout.LayoutParams(
@@ -915,7 +1080,7 @@ public class MainActivity extends Activity {
                 IconView.TYPE_EXPORT, PURPLE_ACCENT, v -> exportSummary(summary)
         ));
 
-        TextView ver = label("ZULWALLET 2.1 \u2022 Glass UI Edition", 11, TEXT_SECONDARY, false);
+        TextView ver = label("ZULWALLET 2.2 \u2022 Glass & Motion", 11, TEXT_SECONDARY, false);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0, dp(18), 0, dp(8));
         body.addView(ver);
@@ -1328,7 +1493,7 @@ public class MainActivity extends Activity {
                 rowItem.addView(k);
                 rowItem.addView(label(formatMoney(e.getValue(), disp), 12, Color.parseColor("#CBD5E1"), false));
                 box.addView(rowItem);
-                box.addView(progressBar(pct, Color.parseColor("#38BDF8")));
+                box.addView(progressBar(pct, Color.parseColor("#38BDF8"), true));
             }
         }
 
@@ -1590,6 +1755,7 @@ public class MainActivity extends Activity {
         static final int TYPE_ACTIVITY = 11;
         static final int TYPE_PROFILE = 12;
         static final int TYPE_PLUS = 13;
+        static final int TYPE_WALLET = 14;
 
         final int type;
         final int fgColor;
@@ -1625,7 +1791,16 @@ public class MainActivity extends Activity {
             p.setStrokeCap(Paint.Cap.ROUND);
             p.setStrokeJoin(Paint.Join.ROUND);
 
-            if (type == TYPE_MONEY_BAG) {
+            if (type == TYPE_WALLET) {
+                p.setStyle(Paint.Style.FILL);
+                rect.set(cx - u * 0.92f, cy - u * 0.68f, cx + u * 0.85f, cy + u * 0.72f);
+                canvas.drawRoundRect(rect, u * 0.26f, u * 0.26f, p);
+                p.setColor(Color.parseColor("#10B981"));
+                rect.set(cx + u * 0.18f, cy - u * 0.24f, cx + u * 0.96f, cy + u * 0.28f);
+                canvas.drawRoundRect(rect, u * 0.18f, u * 0.18f, p);
+                p.setColor(Color.WHITE);
+                canvas.drawCircle(cx + u * 0.48f, cy + u * 0.02f, u * 0.11f, p);
+            } else if (type == TYPE_MONEY_BAG) {
                 p.setStyle(Paint.Style.FILL);
                 canvas.drawCircle(cx, cy + u * 0.25f, u * 0.82f, p);
                 Path top = new Path();
