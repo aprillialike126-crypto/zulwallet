@@ -31,7 +31,8 @@ jobs:
         run: unzip -q zulwallet-android-cloud-build.zip
 
       - name: Apply updated MainActivity
-        run: cp MainActivity.java zulwallet/app/src/main/java/com/zulwallet/app/MainActivity.javased -i 's/package com\.zulwallet\.app;/package com.zulwallet.app;\nimport android.content.ContentValues;\nimport android.graphics.drawable.GradientDrawable;/' zulwallet/app/src/main/java/com/zulwallet/app/MainActivity.java      
+        run: cp MainActivity.java zulwallet/app/src/main/java/com/zulwallet/app/MainActivity.java
+
       - name: Apply app icon
         run: |
           SRC=$(ls app-icon.* 2>/dev/null | head -n 1)
@@ -51,7 +52,6 @@ jobs:
               sed -i 's/<application/<application android:icon="@mipmap\/ic_launcher"/' zulwallet/app/src/main/AndroidManifest.xml
             fi
           fi
-
 
       - name: Build APK
         run: cd zulwallet && gradle --no-daemon assembleDebug
