@@ -30,8 +30,9 @@ jobs:
       - name: Extract project
         run: unzip -q zulwallet-android-cloud-build.zip
 
-      - name: Fix missing imports
-        run: |
+      - name: Apply updated MainActivity
+        run: cp MainActivity.java zulwallet/app/src/main/java/com/zulwallet/app/MainActivity.java
+ 
           sed -i 's/package com\.zulwallet\.app;/package com.zulwallet.app;\nimport android.content.ContentValues;\nimport android.graphics.drawable.GradientDrawable;/' zulwallet/app/src/main/java/com/zulwallet/app/MainActivity.java
 
       - name: Build APK
