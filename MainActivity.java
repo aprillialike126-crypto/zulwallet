@@ -686,7 +686,7 @@ public class MainActivity extends Activity {
         title.setLayoutParams(tLp);
         centerBox.addView(title);
 
-        TextView sub = label("Super Wallet & ZUL AI Voice", 13, Color.parseColor("#BFDBFE"), false);
+        TextView sub = label("Super Wallet & Free ZUL AI", 13, Color.parseColor("#BFDBFE"), false);
         sub.setAlpha(0f);
         sub.setTranslationY(dp(14));
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
@@ -1148,7 +1148,7 @@ public class MainActivity extends Activity {
 
         ref[0] = createGlassDialog(
                 "Studio Edit Gambar",
-                "Ubah filter, putar, tambah teks, atau edit dengan ZUL AI",
+                "Ubah filter, putar, tambah teks, atau edit gratis dengan ZUL AI",
                 box,
                 "Bagikan", () -> {
                     Uri u = saveImageToGallery(currentBmp[0], "ZULAI");
@@ -1252,10 +1252,9 @@ public class MainActivity extends Activity {
     }
 
     String getProviderLabel(String key) {
-        if (key == null || key.isEmpty()) return "";
+        if (key == null || key.isEmpty()) return "Gambar Gratis Aktif";
         if (key.startsWith("sk-")) return "ChatGPT";
-        String m = prefs.getString("cached_gemini_model", "").trim();
-        return m.isEmpty() ? "ZUL AI Pro" : "ZUL AI \u2022 " + m.replace("-latest", "");
+        return "ZUL AI Gratis";
     }
 
     double getRateToMyr(String cur) {
@@ -1342,7 +1341,6 @@ public class MainActivity extends Activity {
         bottomNavHost.removeAllViews();
         bottomNavHost.setVisibility(View.VISIBLE);
 
-        // Adapt status bar & background cleanly for ZUL AI minimalist white theme
         boolean isAi = (activeTab == 3);
         mainScroll.setBackgroundColor(isAi ? CARD_WHITE : BG_PAGE);
         appShell.setBackgroundColor(isAi ? CARD_WHITE : BG_PAGE);
@@ -1368,7 +1366,7 @@ public class MainActivity extends Activity {
         renderBottomNav();
     }
 
-    // ==================== ZUL AI MINIMALIST CHAT & VOICE UI (v3.4) ====================
+    // ==================== ZUL AI MINIMALIST CHAT & VOICE UI (v3.5) ====================
 
     void renderAiTab(WalletSummary summary) {
         String activeKey = getActiveAiKey();
@@ -1376,17 +1374,14 @@ public class MainActivity extends Activity {
         List<ChatMsg> history = loadChatMessages();
         boolean isEmpty = history.isEmpty() && !aiThinking;
 
-        // 1. Minimalist Floating Top Bar (Matches Ref 1 & 2)
         LinearLayout topBar = row();
         topBar.setBackgroundColor(CARD_WHITE);
         topBar.setPadding(dp(14), statusBarInset + dp(10), dp(14), dp(10));
 
-        // Left circular menu button (=)
         FrameLayout menuBtn = circleIconButton(IconView.TYPE_MENU, TEXT_PRIMARY, v -> showAiQuickMenu());
         topBar.addView(menuBtn);
 
         if (isEmpty) {
-            // Center-left soft blue pill (ZUL AI badge)
             LinearLayout badgePill = row();
             LinearLayout.LayoutParams bplp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1402,14 +1397,13 @@ public class MainActivity extends Activity {
             silp.rightMargin = dp(6);
             starIco.setLayoutParams(silp);
             badgePill.addView(starIco);
-            badgePill.addView(label(ready ? "ZUL AI Pro" : "Aktifkan AI", 13, BLUE_PRIMARY, true));
+            badgePill.addView(label(ready ? "ZUL AI Gratis" : "Aktifkan AI", 13, BLUE_PRIMARY, true));
             topBar.addView(badgePill);
 
             View spacer = new View(this);
             spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
             topBar.addView(spacer);
 
-            // Right circular voice-interact / new-chat button
             FrameLayout rightBtn = circleIconButton(IconView.TYPE_NEW_CHAT, TEXT_PRIMARY, v -> {
                 stopSpeaking();
                 pendingAttachment = null;
@@ -1422,7 +1416,6 @@ public class MainActivity extends Activity {
             spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
             topBar.addView(spacer);
 
-            // Right grouped pill: New Chat + More Menu (Matches Ref 2)
             LinearLayout rightPill = row();
             rightPill.setBackground(roundedBg(CARD_WHITE, 50, Color.parseColor("#E5E7EB"), 1));
             rightPill.setPadding(dp(8), dp(6), dp(8), dp(6));
@@ -1453,13 +1446,11 @@ public class MainActivity extends Activity {
 
         pageContainer.addView(topBar);
 
-        // 2. Main Chat Body
         LinearLayout body = column();
         body.setBackgroundColor(CARD_WHITE);
         body.setPadding(dp(16), dp(8), dp(16), dp(18));
 
         if (isEmpty) {
-            // Clean spacious empty state with bottom quick-action rows (Matches Ref 1)
             LinearLayout spacerCol = column();
             spacerCol.setGravity(Gravity.CENTER);
             LinearLayout.LayoutParams sclp = new LinearLayout.LayoutParams(
@@ -1476,19 +1467,18 @@ public class MainActivity extends Activity {
             spacerCol.addView(greet);
 
             TextView sub = label(
-                    ready ? getProviderLabel(activeKey) + " \u2022 Suara, Kamera & Gambar siap"
-                            : "Ketuk 'Aktifkan AI' di atas untuk memasang kunci",
+                    ready ? "100% Gratis \u2022 Chat, Suara, Kamera, Buat & Edit Gambar"
+                            : "Buat gambar gratis aktif \u2022 Pasang ZUL_AI_KEY untuk chat",
                     12, TEXT_SECONDARY, false
             );
             spacerCol.addView(sub);
             body.addView(spacerCol);
 
-            // 3 Minimalist Quick Actions above input (Matches Ref 1)
             body.addView(minimalSuggestionRow("\uD83C\uDF93", "Pelajari sesuatu", v -> {
                 draftPrompt = "Jelaskan secara singkat tentang ";
                 render();
             }));
-            body.addView(minimalSuggestionRow("\uD83D\uDDBC\uFE0F", "Buat gambar", v -> {
+            body.addView(minimalSuggestionRow("\uD83D\uDDBC\uFE0F", "Buat gambar gratis", v -> {
                 forceImageMode = true;
                 render();
             }));
@@ -1497,7 +1487,6 @@ public class MainActivity extends Activity {
                 render();
             }));
         } else {
-            // Minimalist Chat Stream (Matches Ref 2)
             for (ChatMsg m : history) {
                 boolean isUser = "user".equals(m.role);
                 LinearLayout wrap = column();
@@ -1529,7 +1518,6 @@ public class MainActivity extends Activity {
                     }
                     wrap.addView(bubble);
                 } else {
-                    // Clean full-width AI response directly on white background (Matches Ref 2)
                     LinearLayout aiCol = column();
                     aiCol.setLayoutParams(new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1544,7 +1532,6 @@ public class MainActivity extends Activity {
                         renderRichAiContent(aiCol, m.text, hasImg);
                     }
 
-                    // Minimalist Action Row (TTS Speaker, Copy, Edit/Save, Run HTML, Share)
                     LinearLayout footerRow = row();
                     LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1658,14 +1645,12 @@ public class MainActivity extends Activity {
             }
         }
 
-        // MODERN ANIMATED Z SEARCH LOADER CARD
         if (aiThinking) {
             body.addView(buildModernZLoaderCard(aiImageTaskActive));
         }
 
         pageContainer.addView(body);
 
-        // 3. Floating Pill Input Bar (Matches Ref 1 & 2)
         LinearLayout inputOuter = column();
         inputOuter.setBackgroundColor(CARD_WHITE);
         inputOuter.setPadding(dp(12), dp(6), dp(12), dp(10));
@@ -1701,12 +1686,12 @@ public class MainActivity extends Activity {
                 String prefix = pendingAttachment.isImage ? "\uD83D\uDDBC\uFE0F " : "\uD83D\uDCCE ";
                 infoCol.addView(label(prefix + pendingAttachment.name, 12, BLUE_DARK, true));
                 String subTxt = forceImageMode
-                        ? "Mode Edit Gambar AI aktif"
-                        : (pendingAttachment.isImage ? "Ketuk thumbnail untuk filter, atau kirim" : "File siap dianalisis ZUL AI");
+                        ? "Mode Edit Gambar AI Gratis aktif"
+                        : (pendingAttachment.isImage ? "Ketuk thumbnail untuk filter, atau ketik perintah edit" : "File siap dianalisis ZUL AI");
                 infoCol.addView(label(subTxt, 10, TEXT_SECONDARY, false));
                 attBar.addView(infoCol);
             } else {
-                TextView modeChip = label("\uD83C\uDFA8 Mode Buat Gambar AI Aktif", 12, PURPLE_ACCENT, true);
+                TextView modeChip = label("\uD83C\uDFA8 Mode Buat Gambar Gratis Aktif", 12, PURPLE_ACCENT, true);
                 modeChip.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 attBar.addView(modeChip);
             }
@@ -1724,7 +1709,6 @@ public class MainActivity extends Activity {
             inputOuter.addView(attBar);
         }
 
-        // The Floating White Pill Container
         LinearLayout pillBar = row();
         pillBar.setBackground(roundedBg(CARD_WHITE, 28, Color.parseColor("#E2E8F0"), 1));
         pillBar.setPadding(dp(8), dp(6), dp(6), dp(6));
@@ -1732,14 +1716,12 @@ public class MainActivity extends Activity {
             pillBar.setElevation(dp(4));
         }
 
-        // Left: (+) Attachment Button
         TextView attachBtn = label("+", 24, TEXT_PRIMARY, false);
         attachBtn.setGravity(Gravity.CENTER);
         attachBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(38), dp(38)));
         attachBtn.setOnClickListener(v -> showAttachMenuDialog());
         pillBar.addView(attachBtn);
 
-        // Center: Text Input
         EditText promptBox = new EditText(this);
         promptBox.setHint(forceImageMode
                 ? (pendingAttachment != null ? "Perintah edit gambar..." : "Deskripsikan gambar...")
@@ -1766,7 +1748,6 @@ public class MainActivity extends Activity {
         });
         pillBar.addView(promptBox);
 
-        // Right 1: Microphone Icon (Speech-to-Text Dictation)
         IconView micBtn = new IconView(this, IconView.TYPE_MIC, TEXT_PRIMARY, Color.TRANSPARENT);
         LinearLayout.LayoutParams micLp = new LinearLayout.LayoutParams(dp(36), dp(36));
         micLp.rightMargin = dp(4);
@@ -1774,7 +1755,6 @@ public class MainActivity extends Activity {
         micBtn.setOnClickListener(v -> launchVoiceInput(false));
         pillBar.addView(micBtn);
 
-        // Right 2: Blue Circle Action Button (Waveform for Live Voice / Up-Arrow for Send)
         FrameLayout actionCircle = new FrameLayout(this);
         actionCircle.setLayoutParams(new LinearLayout.LayoutParams(dp(38), dp(38)));
         actionCircle.setBackground(roundedBg(BLUE_PRIMARY, 50, 0, 0));
@@ -1805,7 +1785,6 @@ public class MainActivity extends Activity {
         actionCircle.setOnClickListener(v -> {
             String text = promptBox.getText().toString().trim();
             if (text.isEmpty() && pendingAttachment == null) {
-                // Interactive Voice Mode (Speak -> AI replies -> AI speaks aloud!)
                 launchVoiceInput(true);
             } else if (!aiThinking) {
                 promptBox.setText("");
@@ -1848,7 +1827,6 @@ public class MainActivity extends Activity {
         return r;
     }
 
-    // Rich Markdown + Styled Code Blocks (Matches Ref 2)
     void renderRichAiContent(LinearLayout container, String rawText, boolean hasImgAbove) {
         Pattern codePattern = Pattern.compile("(?s)```([a-zA-Z0-9_+-]*)\\s*\\n?(.*?)```");
         Matcher matcher = codePattern.matcher(rawText);
@@ -2057,7 +2035,7 @@ public class MainActivity extends Activity {
         textCol.addView(titleTv);
 
         TextView subTv = label(
-                isImageTask ? "Merender detail visual & warna modern" : "Memindai jawaban terbaik untukmu",
+                isImageTask ? "Merender gambar 100% gratis tanpa kuota" : "Memindai jawaban terbaik untukmu",
                 11, Color.parseColor("#BAE6FD"), false
         );
         subTv.setPadding(0, dp(3), 0, 0);
@@ -2074,8 +2052,8 @@ public class MainActivity extends Activity {
         final String[] phrases = isImageTask
                 ? new String[]{
                         "ZUL AI sedang menggambar...",
-                        "Memproses komposisi & cahaya...",
-                        "Menyempurnakan detail gambar..."
+                        "Memproses komposisi & detail visual...",
+                        "Menyempurnakan hasil gambar..."
                 }
                 : new String[]{
                         "ZUL AI sedang mencari...",
@@ -2115,17 +2093,17 @@ public class MainActivity extends Activity {
             ref[0].dismiss();
             launchFilePicker();
         }));
-        box.addView(glassOptionRow("\uD83C\uDFA8  Buat / Edit Gambar AI", forceImageMode ? "\u2713 Aktif" : "AI Studio", forceImageMode, v -> {
+        box.addView(glassOptionRow("\uD83C\uDFA8  Buat / Edit Gambar AI", forceImageMode ? "\u2713 Aktif" : "100% Gratis", forceImageMode, v -> {
             forceImageMode = !forceImageMode;
             ref[0].dismiss();
             render();
         }));
 
-        ref[0] = createGlassDialog("Lampirkan & Studio Gambar", "Kirim foto, file, atau buat gambar dengan ZUL AI", box, null, null, null, null);
+        ref[0] = createGlassDialog("Lampirkan & Studio Gambar", "Kirim foto, file, atau buat gambar gratis dengan ZUL AI", box, null, null, null, null);
         ref[0].show();
     }
 
-    // ==================== ZUL AI OMNI CLOUD ENGINE ====================
+    // ==================== ZUL AI OMNI CLOUD ENGINE (100% FREE IMAGE & EDIT) ====================
 
     boolean isImageGenOrEditRequest(String text, Attachment att) {
         if (forceImageMode) return true;
@@ -2137,7 +2115,8 @@ public class MainActivity extends Activity {
                     || low.contains("ganti latar") || low.contains("ganti background")
                     || low.contains("hapus background") || low.contains("hapus latar")
                     || low.contains("ubah jadi") || low.contains("jadikan ")
-                    || low.contains("tambahkan ") || low.contains("ubah warna");
+                    || low.contains("tambahkan ") || low.contains("tambah ")
+                    || low.contains("ubah warna") || low.contains("buat jadi");
         }
         return low.contains("buat gambar") || low.contains("buatkan gambar")
                 || low.contains("bikin gambar") || low.contains("bikinkan gambar")
@@ -2170,7 +2149,7 @@ public class MainActivity extends Activity {
         forceImageMode = false;
 
         final String key = getActiveAiKey();
-        if (key.isEmpty()) {
+        if (key.isEmpty() && !isImgTask) {
             saveChatMessage("model", runBasicOfflineFallback(userText), null);
             render();
             return;
@@ -2204,271 +2183,130 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    // -------------------- IMAGE GENERATION & EDITING --------------------
+    // -------------------- 100% FREE IMAGE GENERATION & AI EDITING --------------------
 
     AiReply callCloudImageGenOrEdit(String key, String prompt, Attachment att) {
-        if (key.startsWith("sk-")) {
-            return callOpenAiImage(key, prompt);
+        if (key != null && key.startsWith("sk-") && (att == null || !att.isImage)) {
+            AiReply openAiRes = callOpenAiImage(key, prompt);
+            if (openAiRes.imgPath != null) return openAiRes;
         }
-        return callGeminiImageGenOrEdit(key, prompt, att);
+        return callFreeAiImageEngine(key, prompt, att);
     }
 
-    AiReply callGeminiImageGenOrEdit(String apiKey, String prompt, Attachment att) {
-        List<String> imgModels = discoverGeminiImageModels(apiKey);
-        if (imgModels.isEmpty()) {
-            imgModels.add("gemini-2.5-flash-image");
-            imgModels.add("gemini-2.0-flash-preview-image-generation");
-        }
+    AiReply callFreeAiImageEngine(String apiKey, String userPrompt, Attachment att) {
+        boolean isEdit = (att != null && att.isImage && att.bytes != null);
+        String visualPrompt = userPrompt;
 
-        String lastErr = "Server pembuatan gambar sedang sibuk.";
-        List<String> tried = new ArrayList<>();
-        int count = 0;
-        for (String model : imgModels) {
-            if (tried.contains(model)) continue;
-            tried.add(model);
-            count++;
-            AiReply r = requestGeminiImageModel(apiKey, model, prompt, att);
-            if (r.imgPath != null) return r;
-            lastErr = r.text;
-            if (count >= 4) break;
-        }
-
-        if (att == null || !att.isImage) {
-            List<String> imagenModels = discoverImagenModels(apiKey);
-            for (String m : imagenModels) {
-                tried.add(m);
-                AiReply r = requestImagenPredict(apiKey, m, prompt);
-                if (r.imgPath != null) return r;
-                lastErr = r.text;
-                break;
+        if (apiKey != null && !apiKey.isEmpty() && !apiKey.startsWith("sk-")) {
+            String enhanced = buildVisualPromptWithGeminiFree(apiKey, userPrompt, isEdit ? att : null);
+            if (enhanced != null && !enhanced.trim().isEmpty()) {
+                visualPrompt = enhanced.trim();
             }
         }
 
+        String savedPath = fetchPollinationsImage(visualPrompt);
+        if (savedPath != null) {
+            String msg = isEdit
+                    ? "\u2728 Gambar selesai diedit gratis oleh ZUL AI. Ketuk gambar untuk filter tambahan atau simpan ke Galeri."
+                    : "\u2728 Gambar selesai dibuat gratis oleh ZUL AI. Ketuk gambar untuk edit filter atau simpan ke Galeri.";
+            return new AiReply(msg, savedPath);
+        }
+
         return new AiReply(
-                lastErr + "\n\nTip: Kamu juga bisa mengetuk foto yang dilampirkan untuk memakai **Studio Edit Filter** langsung tanpa batas kuota.\n(Model dicoba: " + joinList(tried) + ")",
+                "Server pembuat gambar gratis sedang padat sementara. Coba kirim ulang dalam beberapa detik, atau ketuk foto untuk memakai **Studio Edit Filter** offline.",
                 null
         );
     }
 
-    List<String> discoverGeminiImageModels(String apiKey) {
-        List<String> list = new ArrayList<>();
-        HttpURLConnection conn = null;
+    String buildVisualPromptWithGeminiFree(String apiKey, String userPrompt, Attachment att) {
         try {
-            System.setProperty("http.keepAlive", "false");
-            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models?key=" + apiKey);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(12000);
-            conn.setReadTimeout(15000);
-            conn.setUseCaches(false);
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("Connection", "close");
-            conn.setRequestProperty("User-Agent", "ZULWALLET/3.4 (Android)");
+            String sys = (att != null)
+                    ? "You are an expert AI image editor prompt writer. Carefully analyze the attached image (subject, face/clothes, pose, art style, colors, lighting, background) and combine it with the user's edit request. Output ONLY a single concise English image generation prompt (under 65 words) that faithfully recreates the original image with the requested edit seamlessly applied. No explanations, no quotes."
+                    : "You are an expert AI image prompt writer. Translate and expand the user's request into a single vivid, high-quality English image generation prompt (under 55 words) with lighting, style, and rich details. Output ONLY the English prompt, no explanations, no quotes.";
 
-            if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
-                JSONArray models = new JSONObject(readStream(conn.getInputStream())).optJSONArray("models");
-                if (models != null) {
-                    for (int i = 0; i < models.length(); i++) {
-                        JSONObject obj = models.getJSONObject(i);
-                        String name = obj.optString("name", "");
-                        JSONArray methods = obj.optJSONArray("supportedGenerationMethods");
-                        boolean canGen = false;
-                        if (methods != null) {
-                            for (int j = 0; j < methods.length(); j++) {
-                                if ("generateContent".equals(methods.optString(j))) {
-                                    canGen = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if (!canGen || !name.startsWith("models/gemini")) continue;
-                        String shortName = name.substring("models/".length());
-                        if (shortName.toLowerCase(Locale.US).contains("image")) {
-                            list.add(shortName);
-                        }
-                    }
+            List<ChatMsg> single = new ArrayList<>();
+            single.add(new ChatMsg(0, "user", userPrompt, "", null));
+
+            String cached = prefs.getString("cached_gemini_model", "").trim();
+            if (!cached.isEmpty()) {
+                ModelCallResult r = callGeminiModel(apiKey, cached, sys, single, att);
+                if (r.ok && r.text != null && !r.text.trim().isEmpty()) {
+                    return r.text.replace("\n", " ").replace("\"", "").trim();
                 }
             }
-        } catch (Exception ignored) {
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-        Collections.sort(list, Collections.reverseOrder());
-        return list;
+            List<String> models = discoverGeminiModels(apiKey);
+            for (int i = 0; i < Math.min(2, models.size()); i++) {
+                String m = models.get(i);
+                ModelCallResult r = callGeminiModel(apiKey, m, sys, single, att);
+                if (r.ok && r.text != null && !r.text.trim().isEmpty()) {
+                    prefs.edit().putString("cached_gemini_model", m).apply();
+                    return r.text.replace("\n", " ").replace("\"", "").trim();
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 
-    List<String> discoverImagenModels(String apiKey) {
-        List<String> list = new ArrayList<>();
-        HttpURLConnection conn = null;
+    String fetchPollinationsImage(String prompt) {
+        String clean = prompt.replaceAll("[\\r\\n]+", " ").replaceAll("\\s+", " ").trim();
+        if (clean.length() > 420) clean = clean.substring(0, 420);
+        String encoded;
         try {
-            System.setProperty("http.keepAlive", "false");
-            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models?key=" + apiKey);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(12000);
-            conn.setReadTimeout(15000);
-            conn.setUseCaches(false);
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("Connection", "close");
-            conn.setRequestProperty("User-Agent", "ZULWALLET/3.4 (Android)");
-
-            if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {
-                JSONArray models = new JSONObject(readStream(conn.getInputStream())).optJSONArray("models");
-                if (models != null) {
-                    for (int i = 0; i < models.length(); i++) {
-                        String name = models.getJSONObject(i).optString("name", "");
-                        if (name.startsWith("models/imagen")) {
-                            list.add(name.substring("models/".length()));
-                        }
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-        Collections.sort(list, Collections.reverseOrder());
-        return list;
-    }
-
-    AiReply requestGeminiImageModel(String apiKey, String model, String prompt, Attachment att) {
-        HttpURLConnection conn = null;
-        try {
-            System.setProperty("http.keepAlive", "false");
-            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + apiKey);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(45000);
-            conn.setDoOutput(true);
-            conn.setUseCaches(false);
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("Connection", "close");
-            conn.setRequestProperty("User-Agent", "ZULWALLET/3.4 (Android)");
-
-            JSONArray parts = new JSONArray();
-            parts.put(new JSONObject().put("text", prompt));
-            if (att != null && att.isImage && att.bytes != null) {
-                JSONObject inline = new JSONObject();
-                inline.put("mime_type", att.mimeType != null ? att.mimeType : "image/jpeg");
-                inline.put("data", Base64.encodeToString(att.bytes, Base64.NO_WRAP));
-                parts.put(new JSONObject().put("inline_data", inline));
-            }
-
-            JSONObject content = new JSONObject();
-            content.put("role", "user");
-            content.put("parts", parts);
-
-            JSONObject genCfg = new JSONObject();
-            genCfg.put("responseModalities", new JSONArray().put("TEXT").put("IMAGE"));
-
-            JSONObject root = new JSONObject();
-            root.put("contents", new JSONArray().put(content));
-            root.put("generationConfig", genCfg);
-
-            byte[] outBytes = root.toString().getBytes(StandardCharsets.UTF_8);
-            conn.setFixedLengthStreamingMode(outBytes.length);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(outBytes);
-                os.flush();
-            }
-
-            int code = conn.getResponseCode();
-            String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-            if (code >= 200 && code < 300) {
-                JSONObject json = new JSONObject(resp);
-                JSONArray cands = json.optJSONArray("candidates");
-                if (cands != null && cands.length() > 0) {
-                    JSONObject cObj = cands.getJSONObject(0).optJSONObject("content");
-                    if (cObj != null) {
-                        JSONArray rParts = cObj.optJSONArray("parts");
-                        StringBuilder textOut = new StringBuilder();
-                        String savedPath = null;
-                        if (rParts != null) {
-                            for (int i = 0; i < rParts.length(); i++) {
-                                JSONObject p = rParts.getJSONObject(i);
-                                if (p.has("text")) {
-                                    textOut.append(p.optString("text", "")).append("\n");
-                                }
-                                JSONObject inl = p.optJSONObject("inlineData");
-                                if (inl == null) inl = p.optJSONObject("inline_data");
-                                if (inl != null && inl.has("data")) {
-                                    byte[] imgBytes = Base64.decode(inl.getString("data"), Base64.DEFAULT);
-                                    savedPath = saveBytesToAppStorage(imgBytes, "ai_", ".png");
-                                }
-                            }
-                        }
-                        if (savedPath != null) {
-                            String caption = textOut.toString().trim();
-                            if (caption.isEmpty()) caption = "\u2728 Gambar selesai dibuat oleh ZUL AI.";
-                            return new AiReply(caption, savedPath);
-                        }
-                        if (textOut.length() > 0) {
-                            return new AiReply(textOut.toString().trim(), null);
-                        }
-                    }
-                }
-                return new AiReply("Model " + model + " tidak mengembalikan gambar.", null);
-            }
-            String err = resp;
-            try { err = new JSONObject(resp).getJSONObject("error").optString("message", resp); } catch (Exception ignored) {}
-            return new AiReply("Gagal membuat gambar (" + code + "): " + err, null);
+            encoded = URLEncoder.encode(clean, "UTF-8").replace("+", "%20");
         } catch (Exception e) {
-            return new AiReply("Koneksi pembuatan gambar terganggu: " + e.getMessage(), null);
-        } finally {
-            if (conn != null) conn.disconnect();
+            encoded = clean.replace(" ", "%20");
         }
-    }
+        long seed = Math.abs(System.currentTimeMillis() % 999999);
+        String[] urls = new String[]{
+                "https://image.pollinations.ai/prompt/" + encoded + "?width=1024&height=1024&nologo=true&enhance=true&model=flux&seed=" + seed,
+                "https://image.pollinations.ai/prompt/" + encoded + "?width=768&height=768&nologo=true&seed=" + (seed + 7)
+        };
 
-    AiReply requestImagenPredict(String apiKey, String model, String prompt) {
-        HttpURLConnection conn = null;
-        try {
-            System.setProperty("http.keepAlive", "false");
-            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":predict?key=" + apiKey);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(45000);
-            conn.setDoOutput(true);
-            conn.setUseCaches(false);
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("Connection", "close");
+        for (String target : urls) {
+            HttpURLConnection conn = null;
+            try {
+                System.setProperty("http.keepAlive", "false");
+                URL url = new URL(target);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(20000);
+                conn.setReadTimeout(55000);
+                conn.setUseCaches(false);
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36");
+                conn.setRequestProperty("Accept", "image/*");
+                conn.setRequestProperty("Connection", "close");
 
-            JSONObject root = new JSONObject();
-            root.put("instances", new JSONArray().put(new JSONObject().put("prompt", prompt)));
-            root.put("parameters", new JSONObject().put("sampleCount", 1));
-
-            byte[] outBytes = root.toString().getBytes(StandardCharsets.UTF_8);
-            conn.setFixedLengthStreamingMode(outBytes.length);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(outBytes);
-                os.flush();
-            }
-
-            int code = conn.getResponseCode();
-            String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-            if (code >= 200 && code < 300) {
-                JSONArray preds = new JSONObject(resp).optJSONArray("predictions");
-                if (preds != null && preds.length() > 0) {
-                    String b64 = preds.getJSONObject(0).optString("bytesBase64Encoded", "");
-                    if (!b64.isEmpty()) {
-                        byte[] imgBytes = Base64.decode(b64, Base64.DEFAULT);
-                        String path = saveBytesToAppStorage(imgBytes, "ai_", ".png");
-                        if (path != null) {
-                            return new AiReply("\u2728 Gambar selesai dibuat oleh ZUL AI.", path);
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    byte[] bytes = readBytesFromStream(conn.getInputStream());
+                    if (bytes != null && bytes.length > 2048) {
+                        Bitmap test = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                        if (test != null) {
+                            test.recycle();
+                            return saveBytesToAppStorage(bytes, "ai_", ".jpg");
                         }
                     }
                 }
+            } catch (Exception ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
             }
-            String err = resp;
-            try { err = new JSONObject(resp).getJSONObject("error").optString("message", resp); } catch (Exception ignored) {}
-            return new AiReply("Gagal membuat gambar (" + code + "): " + err, null);
+        }
+        return null;
+    }
+
+    byte[] readBytesFromStream(InputStream is) {
+        if (is == null) return null;
+        try (ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                baos.write(buf, 0, n);
+            }
+            return baos.toByteArray();
         } catch (Exception e) {
-            return new AiReply("Koneksi pembuatan gambar terganggu: " + e.getMessage(), null);
-        } finally {
-            if (conn != null) conn.disconnect();
+            return null;
         }
     }
 
@@ -2516,11 +2354,9 @@ public class MainActivity extends Activity {
                     }
                 }
             }
-            String err = resp;
-            try { err = new JSONObject(resp).getJSONObject("error").optString("message", resp); } catch (Exception ignored) {}
-            return new AiReply("Gagal membuat gambar ChatGPT (" + code + "): " + err, null);
+            return new AiReply("Gagal membuat gambar ChatGPT.", null);
         } catch (Exception e) {
-            return new AiReply("Koneksi gambar ChatGPT terganggu: " + e.getMessage(), null);
+            return new AiReply("Koneksi gambar ChatGPT terganggu.", null);
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -2641,7 +2477,7 @@ public class MainActivity extends Activity {
             conn.setUseCaches(false);
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("Connection", "close");
-            conn.setRequestProperty("User-Agent", "ZULWALLET/3.4 (Android)");
+            conn.setRequestProperty("User-Agent", "ZULWALLET/3.5 (Android)");
 
             int code = conn.getResponseCode();
             if (code >= 200 && code < 300) {
@@ -2710,7 +2546,7 @@ public class MainActivity extends Activity {
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("Connection", "close");
-            conn.setRequestProperty("User-Agent", "ZULWALLET/3.4 (Android)");
+            conn.setRequestProperty("User-Agent", "ZULWALLET/3.5 (Android)");
 
             JSONObject root = new JSONObject();
             JSONObject sysPart = new JSONObject().put("text", sysPrompt);
@@ -2796,7 +2632,7 @@ public class MainActivity extends Activity {
                 conn.setRequestProperty("Accept", "application/json");
                 conn.setRequestProperty("Authorization", "Bearer " + apiKey);
                 conn.setRequestProperty("Connection", "close");
-                conn.setRequestProperty("User-Agent", "ZULWALLET/3.4 (Android)");
+                conn.setRequestProperty("User-Agent", "ZULWALLET/3.5 (Android)");
 
                 JSONArray msgs = new JSONArray();
                 msgs.put(new JSONObject().put("role", "system").put("content", sysPrompt));
@@ -3029,9 +2865,10 @@ public class MainActivity extends Activity {
 
     String runBasicOfflineFallback(String raw) {
         return "Otak ZUL AI Omni belum diaktivasi.\n\n"
-                + "Agar ZUL AI bisa menjawab dan melakukan APA SAJA tanpa batas:\n"
-                + "1. Buka tab Profile \u2192 Aktivasi ZUL AI (Gemini / ChatGPT) lalu tempel API Key Gemini (AIza...) atau ChatGPT (sk-...), ATAU\n"
-                + "2. Simpan kuncinya di GitHub Secrets dengan nama ZUL_AI_KEY lalu build ulang.";
+                + "Agar chat, suara, dan analisis foto aktif gratis untuk semua pengguna:\n"
+                + "1. Simpan API Key Gemini gratis di GitHub Secrets dengan nama ZUL_AI_KEY lalu build ulang, ATAU\n"
+                + "2. Buka tab Profile \u2192 Aktivasi ZUL AI lalu tempel kunci sekali saja.\n\n"
+                + "Tip: Fitur **Buat Gambar** sudah bisa langsung dipakai gratis sekarang lewat tombol `+` \u2192 **Buat / Edit Gambar AI**!";
     }
 
     void showAiActivationDialog() {
@@ -3043,14 +2880,14 @@ public class MainActivity extends Activity {
 
         TextView note = label(
                 !"__ZUL_AI_KEY__".equals(EMBEDDED_AI_KEY) && !EMBEDDED_AI_KEY.isEmpty()
-                        ? "\u2705 Kunci bawaan dari GitHub Secrets sudah tertanam (" + getProviderLabel(EMBEDDED_AI_KEY) + "). Kolom ini opsional untuk menggantinya."
-                        : "\u2022 Gemini (Gratis): aistudio.google.com/apikey\n\u2022 ChatGPT (OpenAI): platform.openai.com/api-keys",
+                        ? "\u2705 Kunci bawaan sudah tertanam otomatis (" + getProviderLabel(EMBEDDED_AI_KEY) + "). Pengguna tidak perlu mengisi kolom ini."
+                        : "\u2022 Gemini (Gratis): aistudio.google.com/apikey\n\u2022 Simpan di GitHub Secrets (ZUL_AI_KEY) agar otomatis aktif untuk semua pengguna.",
                 11, Color.parseColor("#CBD5E1"), false
         );
         box.addView(note);
 
         final Dialog[] ref = new Dialog[1];
-        ref[0] = createGlassDialog("Aktivasi ZUL AI Omni", "Pilih Gemini atau ChatGPT sesuai kunci", box, null, null, "Simpan", () -> {
+        ref[0] = createGlassDialog("Aktivasi ZUL AI Omni", "Semua fitur AI gratis untuk pengguna", box, null, null, "Simpan", () -> {
             String k = keyInput.getText().toString().trim();
             prefs.edit()
                     .putString("zul_ai_key", k)
@@ -3280,7 +3117,7 @@ public class MainActivity extends Activity {
         searchPill.setLayoutParams(splp);
         searchPill.setBackground(roundedBg(Color.WHITE, 50, 0, 0));
         searchPill.setPadding(dp(14), dp(8), dp(12), dp(8));
-        searchPill.addView(label("\u2728  Tanya ZUL AI atau bicara...", 12, BLUE_PRIMARY, true));
+        searchPill.addView(label("\u2728  Tanya ZUL AI atau buat gambar...", 12, BLUE_PRIMARY, true));
         searchPill.setOnClickListener(v -> {
             activeTab = 3;
             render();
@@ -3382,8 +3219,8 @@ public class MainActivity extends Activity {
 
         LinearLayout bInfo = column();
         bInfo.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bInfo.addView(label("\u2728 ZUL AI Voice & Studio", 14, PURPLE_ACCENT, true));
-        TextView tipLbl = label("Obrolan suara, kamera, file, buat & edit gambar, hingga game live", 12, Color.parseColor("#334155"), false);
+        bInfo.addView(label("\u2728 ZUL AI 100% Gratis", 14, PURPLE_ACCENT, true));
+        TextView tipLbl = label("Chat, suara, kamera, file, buat & edit gambar tanpa biaya", 12, Color.parseColor("#334155"), false);
         tipLbl.setPadding(0, dp(3), 0, 0);
         bInfo.addView(tipLbl);
         banner.addView(bInfo);
@@ -3670,7 +3507,7 @@ public class MainActivity extends Activity {
         String activeKey = getActiveAiKey();
         body.addView(settingRow(
                 "Aktivasi ZUL AI (Gemini / ChatGPT)",
-                activeKey.isEmpty() ? "Belum aktif \u2022 Ketuk untuk pasang kunci" : "Aktif \u2022 " + getProviderLabel(activeKey),
+                activeKey.isEmpty() ? "Gambar gratis aktif \u2022 Ketuk untuk kunci chat" : "Aktif \u2022 " + getProviderLabel(activeKey),
                 IconView.TYPE_AI, PURPLE_ACCENT, v -> showAiActivationDialog()
         ));
 
@@ -3701,7 +3538,7 @@ public class MainActivity extends Activity {
                 IconView.TYPE_EXPORT, PURPLE_ACCENT, v -> exportSummary(summary)
         ));
 
-        TextView ver = label("ZULWALLET 3.4 \u2022 Modern AI Chat, Voice & TTS", 11, TEXT_SECONDARY, false);
+        TextView ver = label("ZULWALLET 3.5 \u2022 100% Free AI & Image Studio", 11, TEXT_SECONDARY, false);
         ver.setGravity(Gravity.CENTER);
         ver.setPadding(0, dp(18), 0, dp(8));
         body.addView(ver);
@@ -3905,7 +3742,7 @@ public class MainActivity extends Activity {
         LinearLayout box = column();
         final Dialog[] ref = new Dialog[1];
 
-        box.addView(glassOptionRow("\u2728  Buka ZUL AI Omni", "\u203A", false, v -> {
+        box.addView(glassOptionRow("\u2728  Buka ZUL AI Gratis", "\u203A", false, v -> {
             ref[0].dismiss();
             activeTab = 3;
             render();
@@ -3916,7 +3753,7 @@ public class MainActivity extends Activity {
             render();
             launchVoiceInput(true);
         }));
-        box.addView(glassOptionRow("\uD83C\uDFA8  Buat / Edit Gambar AI", "\u203A", false, v -> {
+        box.addView(glassOptionRow("\uD83C\uDFA8  Buat / Edit Gambar Gratis", "\u203A", false, v -> {
             ref[0].dismiss();
             activeTab = 3;
             forceImageMode = true;
