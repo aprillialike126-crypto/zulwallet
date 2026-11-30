@@ -30,11 +30,12 @@ jobs:
       - name: Extract project
         run: unzip -q zulwallet-android-cloud-build.zip
 
-      - name: Apply updated MainActivity & Embed ZUL AI Key
+      - name: Apply updated MainActivity & Fix AI Model
         env:
           ZUL_AI_KEY: ${{ secrets.ZUL_AI_KEY }}
         run: |
           cp MainActivity.java zulwallet/app/src/main/java/com/zulwallet/app/MainActivity.java
+          sed -i 's/gemini-2\.5-flash/gemini-3.8-flash/g; s/gemini-2\.0-flash/gemini-3.8-flash/g' zulwallet/app/src/main/java/com/zulwallet/app/MainActivity.java
           if [ -n "$ZUL_AI_KEY" ]; then
             sed -i "s|__ZUL_AI_KEY__|$ZUL_AI_KEY|g" zulwallet/app/src/main/java/com/zulwallet/app/MainActivity.java
           fi
