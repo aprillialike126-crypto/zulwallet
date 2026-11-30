@@ -31,9 +31,27 @@ jobs:
         run: unzip -q zulwallet-android-cloud-build.zip
 
       - name: Apply updated MainActivity
-        run: cp MainActivity.java zulwallet/app/src/main/java/com/zulwallet/app/MainActivity.java
- 
-          sed -i 's/package com\.zulwallet\.app;/package com.zulwallet.app;\nimport android.content.ContentValues;\nimport android.graphics.drawable.GradientDrawable;/' zulwallet/app/src/main/java/com/zulwallet/app/MainActivity.java
+        run: cp MainActivity.java zulwallet/app/src/main/java/com/zulwallet/app/MainActivity.javased -i 's/package com\.zulwallet\.app;/package com.zulwallet.app;\nimport android.content.ContentValues;\nimport android.graphics.drawable.GradientDrawable;/' zulwallet/app/src/main/java/com/zulwallet/app/MainActivity.java      
+      - name: Apply app icon
+        run: |
+          SRC=$(ls app-icon.* 2>/dev/null | head -n 1)
+          if [ -n "$SRC" ]; then
+            command -v convert >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick)
+            rm -rf zulwallet/app/src/main/res/mipmap-anydpi-v26
+            for d in mipmap-mdpi:48 mipmap-hdpi:72 mipmap-xhdpi:96 mipmap-xxhdpi:144 mipmap-xxxhdpi:192; do
+              DIR="${d%%:*}"
+              SIZE="${d##*:}"
+              mkdir -p "zulwallet/app/src/main/res/$DIR"
+              convert "$SRC" -resize "${SIZE}x${SIZE}!" "zulwallet/app/src/main/res/$DIR/ic_launcher.png"
+              cp "zulwallet/app/src/main/res/$DIR/ic_launcher.png" "zulwallet/app/src/main/res/$DIR/ic_launcher_round.png"
+            done
+            if grep -q 'android:icon=' zulwallet/app/src/main/AndroidManifest.xml; then
+              sed -i 's/android:icon="[^"]*"/android:icon="@mipmap\/ic_launcher"/' zulwallet/app/src/main/AndroidManifest.xml
+            else
+              sed -i 's/<application/<application android:icon="@mipmap\/ic_launcher"/' zulwallet/app/src/main/AndroidManifest.xml
+            fi
+          fi
+
 
       - name: Build APK
         run: cd zulwallet && gradle --no-daemon assembleDebug
