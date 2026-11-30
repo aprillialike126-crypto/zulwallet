@@ -1,63 +1,319 @@
-name: Build ZULWALLET APK
+package com.zulwallet.app;
 
-on:
-  workflow_dispatch:
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteOpenHelper;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+import java.text.DecimalFormat;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+public class MainActivity extends Activity {
 
-      - name: Install Android SDK
-        run: |
-          SDKMANAGER=$(which sdkmanager || find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -n 1)
-          yes | "$SDKMANAGER" --licenses || true
-          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+    static final int BG_PAGE = Color.parseColor("#F3F6FC");
+    static final int CARD_WHITE = Color.parseColor("#FFFFFF");
+    static final int CARD_BORDER = Color.parseColor("#E6ECF5");
+    static final int TEXT_PRIMARY = Color.parseColor("#0F172A");
+    static final int TEXT_SECONDARY = Color.parseColor("#64748B");
+    static final int BLUE_PRIMARY = Color.parseColor("#2563EB");
+    static final int BLUE_DARK = Color.parseColor("#1E3A8A");
+    static final int PURPLE_ACCENT = Color.parseColor("#6D28D9");
+    static final int GREEN_ACCENT = Color.parseColor("#059669");
+    static final int RED_ACCENT = Color.parseColor("#E11D48");
+    static final int AMBER_ACCENT = Color.parseColor("#F59E0B");
+    static final int CYAN_ACCENT = Color.parseColor("#0284C7");
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
+    final String[] currencies = new String[]{"MYR", "IDR", "USD", "SGD"};
 
-      - name: Extract project
-        run: unzip -q zulwallet-android-cloud-build.zip
+    WalletDb db;
+    SharedPreferences prefs;
 
-      - name: Apply updated MainActivity
-        run: cp MainActivity.java zulwallet/app/src/main/java/com/zulwallet/app/MainActivity.java
+    FrameLayout appShell;
+    ScrollView mainScroll;
+    LinearLayout pageContainer;
+    LinearLayout bottomNavHost;
+    LinearLayout pinOverlay;
 
-      - name: Apply app icon
-        run: |
-          SRC=$(ls app-icon.* 2>/dev/null | head -n 1)
-          if [ -n "$SRC" ]; then
-            command -v convert >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick)
-            rm -rf zulwallet/app/src/main/res/mipmap-anydpi-v26
-            for d in mipmap-mdpi:48 mipmap-hdpi:72 mipmap-xhdpi:96 mipmap-xxhdpi:144 mipmap-xxxhdpi:192; do
-              DIR="${d%%:*}"
-              SIZE="${d##*:}"
-              mkdir -p "zulwallet/app/src/main/res/$DIR"
-              convert "$SRC" -resize "${SIZE}x${SIZE}!" "zulwallet/app/src/main/res/$DIR/ic_launcher.png"
-              cp "zulwallet/app/src/main/res/$DIR/ic_launcher.png" "zulwallet/app/src/main/res/$DIR/ic_launcher_round.png"
-            done
-            if grep -q 'android:icon=' zulwallet/app/src/main/AndroidManifest.xml; then
-              sed -i 's/android:icon="[^"]*"/android:icon="@mipmap\/ic_launcher"/' zulwallet/app/src/main/AndroidManifest.xml
-            else
-              sed -i 's/<application/<application android:icon="@mipmap\/ic_launcher"/' zulwallet/app/src/main/AndroidManifest.xml
-            fi
-          fi
+    int statusBarInset = 0;
+    int navBarInset = 0;
 
-      - name: Build APK
-        run: cd zulwallet && gradle --no-daemon assembleDebug
+    int activeTab = 0; // 0=Home, 1=Activity, 2=Profile
+    String filterCurrency = "ALL";
+    String searchQuery = "";
+    boolean pinUnlocked = false;
+    String pinInput = "";
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: zulwallet-debug-apk
-          path: zulwallet/app/build/outputs/apk/debug/app-debug.apk
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
+        super.onCreate(savedInstanceState);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            Window w = getWindow();
+            w.setStatusBarColor(Color.parseColor("#1D4ED8"));
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                w.getDecorView().setSystemUiVisibility(0);
+            }
+        }
+
+        db = new WalletDb(this);
+        prefs = getSharedPreferences("zulwallet_prefs", MODE_PRIVATE);
+
+        appShell = new FrameLayout(this);
+        appShell.setBackgroundColor(BG_PAGE);
+
+        LinearLayout mainColumn = column();
+        mainColumn.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        mainScroll = new ScrollView(this);
+        mainScroll.setFillViewport(true);
+        mainScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ));
+        mainScroll.setBackgroundColor(BG_PAGE);
+
+        pageContainer = column();
+        mainScroll.addView(pageContainer);
+        mainColumn.addView(mainScroll);
+
+        bottomNavHost = column();
+        mainColumn.addView(bottomNavHost);
+
+        appShell.addView(mainColumn);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+            appShell.setOnApplyWindowInsetsListener((v, insets) -> {
+                statusBarInset = insets.getSystemWindowInsetTop();
+                navBarInset = insets.getSystemWindowInsetBottom();
+                render();
+                return insets;
+            });
+        } else {
+            statusBarInset = dp(24);
+        }
+
+        setContentView(appShell);
+
+        String savedPin = prefs.getString("pin_code", "");
+        if (!savedPin.isEmpty() && !pinUnlocked) {
+            showPinLockScreen();
+        } else {
+            pinUnlocked = true;
+            render();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    public void onBackPressed() {
+        if (activeTab != 0) {
+            activeTab = 0;
+            render();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    // ==================== PREFS & RATES ====================
+
+    String getDisplayCurrency() {
+        return prefs.getString("display_cur", "MYR");
+    }
+
+    boolean isBalanceHidden() {
+        return prefs.getBoolean("hide_balance", false);
+    }
+
+    double getRateToMyr(String cur) {
+        switch (cur) {
+            case "MYR": return 1.0;
+            case "IDR": return 1.0 / prefs.getFloat("rate_myr_idr", 3650f);
+            case "USD": return prefs.getFloat("rate_usd_myr", 4.45f);
+            case "SGD": return prefs.getFloat("rate_sgd_myr", 3.32f);
+            default: return 1.0;
+        }
+    }
+
+    double convertCurrency(double amount, String from, String to) {
+        if (from.equals(to)) return amount;
+        double inMyr = amount * getRateToMyr(from);
+        if ("MYR".equals(to)) return inMyr;
+        return inMyr / getRateToMyr(to);
+    }
+
+    // ==================== DATA LOADING ====================
+
+    WalletSummary loadSummary() {
+        WalletSummary s = new WalletSummary();
+        String disp = getDisplayCurrency();
+        Cursor c = db.getReadableDatabase().rawQuery(
+                "SELECT rowid, kind, amount, currency, category, note, created FROM tx ORDER BY rowid DESC", null
+        );
+        while (c.moveToNext()) {
+            long id = c.getLong(0);
+            String kind = c.getString(1);
+            double amt = c.getDouble(2);
+            String cur = c.getString(3);
+            String cat = c.getString(4);
+            String note = c.getString(5);
+            String created = c.getString(6);
+
+            TxItem item = new TxItem(id, kind, amt, cur, cat, note, created);
+            s.allItems.add(item);
+
+            double curBal = s.balances.containsKey(cur) ? s.balances.get(cur) : 0.0;
+            double converted = convertCurrency(amt, cur, disp);
+            if ("IN".equals(kind)) {
+                curBal += amt;
+                s.totalInConverted += converted;
+            } else {
+                curBal -= amt;
+                s.totalOutConverted += converted;
+                double catSum = s.expenseByCat.containsKey(cat) ? s.expenseByCat.get(cat) : 0.0;
+                s.expenseByCat.put(cat, catSum + converted);
+            }
+            s.balances.put(cur, curBal);
+        }
+        c.close();
+        s.totalAssetConverted = s.totalInConverted - s.totalOutConverted;
+        return s;
+    }
+
+    // ==================== RENDER ROOT ====================
+
+    void render() {
+        pageContainer.removeAllViews();
+        bottomNavHost.removeAllViews();
+
+        WalletSummary summary = loadSummary();
+
+        if (activeTab == 0) {
+            renderHome(summary);
+        } else if (activeTab == 1) {
+            renderActivityTab(summary);
+        } else {
+            renderProfileTab(summary);
+        }
+        renderBottomNav();
+    }
+
+    // ==================== HOME TAB (TNG EWALLET STYLE) ====================
+
+    void renderHome(WalletSummary summary) {
+        String dispCur = getDisplayCurrency();
+        boolean hidden = isBalanceHidden();
+
+        // 1. TOP GRADIENT HERO + OVERLAPPING FLOATING CARD
+        FrameLayout heroWrapper = new FrameLayout(this);
+
+        LinearLayout heroBg = column();
+        heroBg.setBackground(gradientBg(
+                new int[]{Color.parseColor("#1D4ED8"), Color.parseColor("#3B82F6"), Color.parseColor("#4C1D95")},
+                0, GradientDrawable.Orientation.TL_BR
+        ));
+        heroBg.setPadding(dp(16), statusBarInset + dp(12), dp(16), dp(68));
+
+        // Top row: Region/Currency pill + Search pill
+        LinearLayout topRow = row();
+
+        LinearLayout regionPill = row();
+        regionPill.setBackground(roundedBg(Color.parseColor("#33FFFFFF"), 50, Color.parseColor("#55FFFFFF"), 1));
+        regionPill.setPadding(dp(10), dp(6), dp(12), dp(6));
+        regionPill.addView(label(flagFor(dispCur) + "  " + dispCur + " \u25BE", 12, Color.WHITE, true));
+        regionPill.setOnClickListener(v -> showCurrencySelector());
+        topRow.addView(regionPill);
+
+        LinearLayout searchPill = row();
+        LinearLayout.LayoutParams splp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        splp.leftMargin = dp(10);
+        searchPill.setLayoutParams(splp);
+        searchPill.setBackground(roundedBg(Color.WHITE, 50, 0, 0));
+        searchPill.setPadding(dp(14), dp(8), dp(12), dp(8));
+        searchPill.addView(label("\uD83D\uDD0D  Cari transaksi...", 12, TEXT_SECONDARY, false));
+        searchPill.setOnClickListener(v -> {
+            activeTab = 1;
+            render();
+        });
+        topRow.addView(searchPill);
+        heroBg.addView(topRow);
+
+        // Balance row + Add money pill button
+        LinearLayout balRow = row();
+        LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        brlp.topMargin = dp(18);
+        balRow.setLayoutParams(brlp);
+
+        LinearLayout balCol = column();
+        balCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout labelRow = row();
+        labelRow.addView(label("Total aset  ", 13, Color.parseColor("#E0E7FF"), false));
+        TextView eyeBtn = label(hidden ? "\uD83D\uDE48" : "\uD83D\uDC41\uFE0F", 14, Color.WHITE, false);
+        eyeBtn.setPadding(dp(4), dp(2), dp(8), dp(2));
+        eyeBtn.setOnClickListener(v -> {
+            prefs.edit().putBoolean("hide_balance", !hidden).apply();
+            render();
+        });
+        labelRow.addView(eyeBtn);
+        balCol.addView(labelRow);
+
+        LinearLayout amtRow = row();
+        amtRow.setPadding(0, dp(4), 0, 0);
+        String balText = hidden ? symbolFor(dispCur) + "\u2022\u2022\u2022\u2022\u2022" : formatMoney(summary.totalAssetConverted, dispCur);
+        amtRow.addView(label(balText, 27, Color.WHITE, true));
+
+        boolean pinActive = !prefs.getString("pin_code", "").isEmpty();
+        TextView shieldIcon = label(pinActive ? " \uD83D\uDEE1\uFE0F" : " \uD83D\uDD13", 16, Color.WHITE, false);
+        shieldIcon.setOnClickListener(v -> showPinSetupDialog());
+        amtRow.addView(shieldIcon);
+        balCol.addView(amtRow);
+        balRow.addView(balCol);
+
+        TextView addMoneyBtn = label("Tambah saldo  \u203A", 12, Color.WHITE, true);
+        addMoneyBtn.setBackground(roundedBg(Color.parseColor("#2AFFFFFF"), 50, Color.parseColor("#99FFFFFF"), 1));
+        addMoneyBtn.setPadding(dp(14), dp(9), dp(14), dp(9));
+        addMoneyBtn.setOnClickListener(v -> transactionDialog("IN"));
+        balRow
