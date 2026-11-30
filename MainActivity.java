@@ -4,10 +4,12 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
 import android.animation.PropertyValuesHolder;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -15,25 +17,37 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
+import android.graphics.SweepGradient;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.AlarmClock;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -41,6 +55,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebChromeClient;
@@ -50,6 +65,8 @@ import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Spinner;
@@ -60,6 +77,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -84,6 +105,11 @@ public class MainActivity extends Activity {
 
     // Diisi otomatis oleh GitHub Actions dari Secrets (ZUL_AI_KEY)
     static final String EMBEDDED_AI_KEY = "__ZUL_AI_KEY__";
+
+    static final int REQ_CAMERA = 101;
+    static final int REQ_GALLERY = 102;
+    static final int REQ_FILE = 103;
+    static final int REQ_EDIT_PICK = 104;
 
     static final int BG_PAGE = Color.parseColor("#F3F6FC");
     static final int CARD_WHITE = Color.parseColor("#FFFFFF");
@@ -120,7 +146,16 @@ public class MainActivity extends Activity {
     String searchQuery = "";
     boolean pinUnlocked = false;
     String pinInput = "";
+
+    // ZUL AI State & Multimodal Attachments
     boolean aiThinking = false;
+    boolean aiThinkingImageMode = false;
+    boolean imageModeActive = false;
+    String draftPrompt = "";
+    String pendingAttachPath = null;
+    String pendingAttachMime = null;
+    String pendingAttachName = null;
+    boolean pendingAttachIsImage = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -220,6 +255,276 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null) return;
+
+        try {
+            if (requestCode == REQ_CAMERA) {
+                Bundle extras = data.getExtras();
+                if (extras != null && extras.get("data") instanceof Bitmap) {
+                    Bitmap bmp = (Bitmap) extras.get("data");
+                    String path = saveBitmapToAppMedia(bmp, "cam_");
+                    if (path != null) {
+                        setPendingAttachment(path, "image/jpeg", "Foto Kamera.jpg", true);
+                        activeTab = 3;
+                        render();
+                    }
+                }
+            } else if (requestCode == REQ_GALLERY) {
+                Uri uri = data.getData();
+                if (uri != null) {
+                    String path = copyAndResizeImageUri(uri, "gal_");
+                    if (path != null) {
+                        String name = getFileNameFromUri(uri, "Gambar.jpg");
+                        setPendingAttachment(path, "image/jpeg", name, true);
+                        activeTab = 3;
+                        render();
+                    } else {
+                        Toast.makeText(this, "Gagal membaca gambar", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            } else if (requestCode == REQ_FILE) {
+                Uri uri = data.getData();
+                if (uri != null) {
+                    String mime = getContentResolver().getType(uri);
+                    if (mime == null) mime = "application/octet-stream";
+                    String name = getFileNameFromUri(uri, "Dokumen");
+                    if (mime.startsWith("image/")) {
+                        String path = copyAndResizeImageUri(uri, "img_");
+                        if (path != null) {
+                            setPendingAttachment(path, "image/jpeg", name, true);
+                            activeTab = 3;
+                            render();
+                        }
+                    } else {
+                        String path = copyFileUriToAppMedia(uri, name);
+                        if (path != null) {
+                            setPendingAttachment(path, mime, name, false);
+                            activeTab = 3;
+                            render();
+                        }
+                    }
+                }
+            } else if (requestCode == REQ_EDIT_PICK) {
+                Uri uri = data.getData();
+                if (uri != null) {
+                    String path = copyAndResizeImageUri(uri, "studio_");
+                    if (path != null) {
+                        showPhotoStudioEditor(path);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Toast.makeText(this, "Gagal memuat lampiran: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    void setPendingAttachment(String path, String mime, String name, boolean isImage) {
+        pendingAttachPath = path;
+        pendingAttachMime = mime;
+        pendingAttachName = name;
+        pendingAttachIsImage = isImage;
+    }
+
+    void clearPendingAttachment() {
+        pendingAttachPath = null;
+        pendingAttachMime = null;
+        pendingAttachName = null;
+        pendingAttachIsImage = false;
+    }
+
+    // ==================== MEDIA & FILE HELPERS ====================
+
+    File getMediaDir() {
+        File dir = new File(getFilesDir(), "zul_media");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    String saveBitmapToAppMedia(Bitmap bmp, String prefix) {
+        try {
+            File f = new File(getMediaDir(), prefix + System.currentTimeMillis() + ".jpg");
+            try (FileOutputStream fos = new FileOutputStream(f)) {
+                bmp.compress(Bitmap.CompressFormat.JPEG, 90, fos);
+                fos.flush();
+            }
+            return f.getAbsolutePath();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    String saveBytesToAppMedia(byte[] data, String prefix, String ext) {
+        try {
+            File f = new File(getMediaDir(), prefix + System.currentTimeMillis() + ext);
+            try (FileOutputStream fos = new FileOutputStream(f)) {
+                fos.write(data);
+                fos.flush();
+            }
+            return f.getAbsolutePath();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    String copyAndResizeImageUri(Uri uri, String prefix) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream is = getContentResolver().openInputStream(uri)) {
+                if (is == null) return null;
+                BitmapFactory.decodeStream(is, null, bounds);
+            }
+            int maxDim = 1280;
+            int sample = 1;
+            int w = bounds.outWidth;
+            int h = bounds.outHeight;
+            while (w / sample > maxDim * 2 || h / sample > maxDim * 2) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            Bitmap bmp;
+            try (InputStream is2 = getContentResolver().openInputStream(uri)) {
+                if (is2 == null) return null;
+                bmp = BitmapFactory.decodeStream(is2, null, opts);
+            }
+            if (bmp == null) return null;
+            if (bmp.getWidth() > maxDim || bmp.getHeight() > maxDim) {
+                float ratio = Math.min((float) maxDim / bmp.getWidth(), (float) maxDim / bmp.getHeight());
+                Bitmap scaled = Bitmap.createScaledBitmap(
+                        bmp,
+                        Math.max(1, Math.round(bmp.getWidth() * ratio)),
+                        Math.max(1, Math.round(bmp.getHeight() * ratio)),
+                        true
+                );
+                if (scaled != bmp) bmp.recycle();
+                bmp = scaled;
+            }
+            String path = saveBitmapToAppMedia(bmp, prefix);
+            bmp.recycle();
+            return path;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    String copyFileUriToAppMedia(Uri uri, String displayName) {
+        try {
+            String safeName = displayName.replaceAll("[^a-zA-Z0-9._-]", "_");
+            File f = new File(getMediaDir(), "file_" + System.currentTimeMillis() + "_" + safeName);
+            int maxBytes = 4 * 1024 * 1024; // 4 MB limit
+            int total = 0;
+            try (InputStream is = getContentResolver().openInputStream(uri);
+                 FileOutputStream fos = new FileOutputStream(f)) {
+                if (is == null) return null;
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = is.read(buf)) > 0) {
+                    total += n;
+                    if (total > maxBytes) {
+                        Toast.makeText(this, "Ukuran file maksimal 4 MB", Toast.LENGTH_SHORT).show();
+                        f.delete();
+                        return null;
+                    }
+                    fos.write(buf, 0, n);
+                }
+            }
+            return f.getAbsolutePath();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    String getFileNameFromUri(Uri uri, String fallback) {
+        try (Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) {
+                    String n = c.getString(idx);
+                    if (n != null && !n.trim().isEmpty()) return n;
+                }
+            }
+        } catch (Exception ignored) {}
+        return fallback;
+    }
+
+    Bitmap loadScaledBitmap(String path, int maxDim) {
+        if (path == null || path.isEmpty()) return null;
+        File f = new File(path);
+        if (!f.exists()) return null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, bounds);
+            int sample = 1;
+            while (bounds.outWidth / sample > maxDim * 2 || bounds.outHeight / sample > maxDim * 2) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            return BitmapFactory.decodeFile(path, opts);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    byte[] readFileBytes(String path) {
+        try (FileInputStream fis = new FileInputStream(path);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toByteArray();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    boolean isTextLikeFile(String mime, String name) {
+        String m = mime == null ? "" : mime.toLowerCase(Locale.US);
+        String n = name == null ? "" : name.toLowerCase(Locale.US);
+        return m.startsWith("text/") || m.contains("json") || m.contains("xml") || m.contains("javascript")
+                || n.endsWith(".txt") || n.endsWith(".md") || n.endsWith(".csv") || n.endsWith(".json")
+                || n.endsWith(".java") || n.endsWith(".kt") || n.endsWith(".py") || n.endsWith(".js")
+                || n.endsWith(".html") || n.endsWith(".css") || n.endsWith(".xml") || n.endsWith(".yml")
+                || n.endsWith(".yaml") || n.endsWith(".sql") || n.endsWith(".c") || n.endsWith(".cpp");
+    }
+
+    Uri saveImageToPublicGallery(String localPath) {
+        Bitmap bmp = loadScaledBitmap(localPath, 2048);
+        if (bmp == null) return null;
+        try {
+            String filename = "ZULAI_" + System.currentTimeMillis() + ".jpg";
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Images.Media.DISPLAY_NAME, filename);
+            cv.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cv.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/ZULWALLET");
+                cv.put(MediaStore.Images.Media.IS_PENDING, 1);
+            }
+            ContentResolver cr = getContentResolver();
+            Uri uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+            if (uri != null) {
+                try (OutputStream os = cr.openOutputStream(uri)) {
+                    if (os != null) bmp.compress(Bitmap.CompressFormat.JPEG, 95, os);
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cv.clear();
+                    cv.put(MediaStore.Images.Media.IS_PENDING, 0);
+                    cr.update(uri, cv, null, null);
+                }
+            }
+            bmp.recycle();
+            return uri;
+        } catch (Exception e) {
+            bmp.recycle();
+            return null;
+        }
+    }
+
     // ==================== INTRO / SPLASH ANIMATION ====================
 
     void showSplashAnimation(boolean requirePinAfter) {
@@ -281,7 +586,7 @@ public class MainActivity extends Activity {
         title.setLayoutParams(tLp);
         centerBox.addView(title);
 
-        TextView sub = label("Super Wallet & ZUL AI Omni", 13, Color.parseColor("#BFDBFE"), false);
+        TextView sub = label("Super Wallet & ZUL AI Vision Studio", 13, Color.parseColor("#BFDBFE"), false);
         sub.setAlpha(0f);
         sub.setTranslationY(dp(14));
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
@@ -371,6 +676,288 @@ public class MainActivity extends Activity {
                         }
                     }).start();
         }, 1450);
+    }
+
+    // ==================== FUTURISTIC ANIMATED "Z" SEARCH ENGINE ====================
+
+    LinearLayout buildZulThinkingCard(boolean isImageTask) {
+        LinearLayout card = row();
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        clp.topMargin = dp(4);
+        clp.bottomMargin = dp(8);
+        clp.rightMargin = dp(16);
+        card.setLayoutParams(clp);
+
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{
+                        Color.parseColor("#0F172A"),
+                        Color.parseColor("#1E1B4B"),
+                        Color.parseColor("#312E81")
+                }
+        );
+        bg.setCornerRadius(dp(22));
+        bg.setStroke(dp(1), Color.parseColor("#66818CF8"));
+        card.setBackground(bg);
+        card.setPadding(dp(14), dp(14), dp(16), dp(14));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            card.setElevation(dp(6));
+        }
+
+        // Animated glowing Z-Search orb
+        ZulSearchOrbView zOrb = new ZulSearchOrbView(this);
+        LinearLayout.LayoutParams zlp = new LinearLayout.LayoutParams(dp(56), dp(56));
+        zlp.rightMargin = dp(12);
+        zOrb.setLayoutParams(zlp);
+        card.addView(zOrb);
+
+        // Animated status text + neon shimmer bar
+        LinearLayout infoCol = column();
+        infoCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout topLine = row();
+        topLine.addView(label("ZUL AI", 13, Color.WHITE, true));
+
+        TextView pill = label(isImageTask ? "  \u25CF STUDIO GAMBAR  " : "  \u25CF SEARCHING  ", 9, Color.parseColor("#67E8F9"), true);
+        pill.setBackground(roundedBg(Color.parseColor("#2906B6D4"), 50, Color.parseColor("#6638BDF8"), 1));
+        pill.setPadding(dp(4), dp(2), dp(4), dp(2));
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        plp.leftMargin = dp(8);
+        pill.setLayoutParams(plp);
+        topLine.addView(pill);
+        infoCol.addView(topLine);
+
+        final String[] statuses = isImageTask
+                ? new String[]{"Merancang komposisi visual...", "Memproses piksel & warna AI...", "Menyempurnakan detail gambar..."}
+                : new String[]{"Memindai informasi terbaik...", "Menganalisis permintaanmu...", "Menyusun jawaban cerdas..."};
+
+        TextView statusTxt = label(statuses[0], 12, Color.parseColor("#C7D2FE"), false);
+        statusTxt.setPadding(0, dp(4), 0, dp(8));
+        infoCol.addView(statusTxt);
+
+        ZulShimmerBar shimmer = new ZulShimmerBar(this, statusTxt, statuses);
+        shimmer.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(5)));
+        infoCol.addView(shimmer);
+
+        card.addView(infoCol);
+        return card;
+    }
+
+    class ZulSearchOrbView extends View {
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF ringRect = new RectF();
+        final RectF innerRect = new RectF();
+        final Path zPath = new Path();
+        ValueAnimator animator;
+        float phase = 0f;
+
+        ZulSearchOrbView(Context c) {
+            super(c);
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (animator != null) animator.cancel();
+            animator = ValueAnimator.ofFloat(0f, 1f);
+            animator.setDuration(1900);
+            animator.setRepeatCount(ValueAnimator.INFINITE);
+            animator.setInterpolator(new LinearInterpolator());
+            animator.addUpdateListener(a -> {
+                phase = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            animator.start();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            if (animator != null) {
+                animator.cancel();
+                animator = null;
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            float s = Math.min(w, h);
+            float cx = w / 2f;
+            float cy = h / 2f;
+            float rad = s * 0.44f;
+            float pulse = (float) Math.sin(phase * Math.PI * 2.0);
+
+            // 1. Soft pulsing cosmic radial aura
+            paint.setStyle(Paint.Style.FILL);
+            paint.setShader(new RadialGradient(
+                    cx, cy, rad * (1.05f + 0.10f * pulse),
+                    new int[]{
+                            Color.parseColor("#6638BDF8"),
+                            Color.parseColor("#338B5CF6"),
+                            Color.TRANSPARENT
+                    },
+                    new float[]{0f, 0.58f, 1f},
+                    Shader.TileMode.CLAMP
+            ));
+            canvas.drawCircle(cx, cy, rad * 1.12f, paint);
+            paint.setShader(null);
+
+            // 2. Dark glass orb center
+            paint.setColor(Color.parseColor("#CC111827"));
+            canvas.drawCircle(cx, cy, rad * 0.80f, paint);
+
+            // 3. Rotating neon sweep search ring
+            ringRect.set(cx - rad * 0.90f, cy - rad * 0.90f, cx + rad * 0.90f, cy + rad * 0.90f);
+            canvas.save();
+            canvas.rotate(phase * 360f, cx, cy);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(s * 0.065f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setShader(new SweepGradient(
+                    cx, cy,
+                    new int[]{
+                            Color.TRANSPARENT,
+                            Color.parseColor("#06B6D4"),
+                            Color.parseColor("#3B82F6"),
+                            Color.parseColor("#A855F7"),
+                            Color.parseColor("#F0ABFC")
+                    },
+                    new float[]{0f, 0.35f, 0.62f, 0.85f, 1f}
+            ));
+            canvas.drawArc(ringRect, 20f, 300f, false, paint);
+            paint.setShader(null);
+
+            // Glowing orbiting search spark on ring tip
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(Color.WHITE);
+            float tipAngle = (float) Math.toRadians(320.0);
+            float tx = cx + (float) Math.cos(tipAngle) * (rad * 0.90f);
+            float ty = cy + (float) Math.sin(tipAngle) * (rad * 0.90f);
+            canvas.drawCircle(tx, ty, s * 0.055f, paint);
+            canvas.restore();
+
+            // 4. Counter-rotating subtle radar arc
+            innerRect.set(cx - rad * 0.68f, cy - rad * 0.68f, cx + rad * 0.68f, cy + rad * 0.68f);
+            canvas.save();
+            canvas.rotate(-phase * 360f, cx, cy);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(s * 0.032f);
+            paint.setColor(Color.parseColor("#6638BDF8"));
+            canvas.drawArc(innerRect, 0f, 110f, false, paint);
+            canvas.drawArc(innerRect, 180f, 90f, false, paint);
+            canvas.restore();
+
+            // 5. Stylized futuristic "Z" with breathing motion & sweeping search highlight
+            float zScale = 0.95f + 0.07f * pulse;
+            float zr = rad * 0.42f * zScale;
+            zPath.reset();
+            zPath.moveTo(cx - zr * 0.88f, cy - zr * 0.82f);
+            zPath.lineTo(cx + zr * 0.92f, cy - zr * 0.82f);
+            zPath.lineTo(cx - zr * 0.92f, cy + zr * 0.82f);
+            zPath.lineTo(cx + zr * 0.88f, cy + zr * 0.82f);
+
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(s * 0.095f);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+
+            float sweepOffset = (phase * 2f - 0.5f) * s;
+            paint.setShader(new LinearGradient(
+                    cx - zr + sweepOffset, cy - zr,
+                    cx + zr + sweepOffset, cy + zr,
+                    new int[]{
+                            Color.parseColor("#38BDF8"),
+                            Color.WHITE,
+                            Color.parseColor("#C084FC"),
+                            Color.parseColor("#38BDF8")
+                    },
+                    null,
+                    Shader.TileMode.MIRROR
+            ));
+            canvas.drawPath(zPath, paint);
+            paint.setShader(null);
+        }
+    }
+
+    class ZulShimmerBar extends View {
+        final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF track = new RectF();
+        final RectF bar = new RectF();
+        final TextView statusLabel;
+        final String[] statuses;
+        ValueAnimator animator;
+        float pos = 0f;
+        int tickCount = 0;
+
+        ZulShimmerBar(Context c, TextView statusLabel, String[] statuses) {
+            super(c);
+            this.statusLabel = statusLabel;
+            this.statuses = statuses;
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (animator != null) animator.cancel();
+            animator = ValueAnimator.ofFloat(0f, 1f);
+            animator.setDuration(1400);
+            animator.setRepeatCount(ValueAnimator.INFINITE);
+            animator.setInterpolator(new LinearInterpolator());
+            animator.addUpdateListener(a -> {
+                pos = (float) a.getAnimatedValue();
+                invalidate();
+            });
+            animator.addListener(new AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationRepeat(Animator animation) {
+                    tickCount++;
+                    if (statusLabel != null && statuses != null && statuses.length > 0) {
+                        statusLabel.setText(statuses[tickCount % statuses.length]);
+                    }
+                }
+            });
+            animator.start();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            if (animator != null) {
+                animator.cancel();
+                animator = null;
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth();
+            float h = getHeight();
+            float r = h / 2f;
+
+            paint.setShader(null);
+            paint.setColor(Color.parseColor("#29FFFFFF"));
+            track.set(0, 0, w, h);
+            canvas.drawRoundRect(track, r, r, paint);
+
+            float segW = w * 0.42f;
+            float left = -segW + pos * (w + segW);
+            bar.set(Math.max(0, left), 0, Math.min(w, left + segW), h);
+            paint.setShader(new LinearGradient(
+                    left, 0, left + segW, 0,
+                    new int[]{Color.TRANSPARENT, Color.parseColor("#38BDF8"), Color.parseColor("#A855F7"), Color.TRANSPARENT},
+                    null, Shader.TileMode.CLAMP
+            ));
+            canvas.drawRoundRect(bar, r, r, paint);
+            paint.setShader(null);
+        }
     }
 
     // ==================== GLASSMORPHISM DIALOG ENGINE ====================
@@ -596,6 +1183,322 @@ public class MainActivity extends Activity {
         return t;
     }
 
+    // ==================== ATTACHMENT PICKER & PHOTO STUDIO EDITOR ====================
+
+    void showAttachmentPicker() {
+        LinearLayout box = column();
+        final Dialog[] ref = new Dialog[1];
+
+        box.addView(glassOptionRow("\uD83D\uDCF7  Kamera HP", "Foto langsung", false, v -> {
+            ref[0].dismiss();
+            try {
+                Intent cam = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                startActivityForResult(cam, REQ_CAMERA);
+            } catch (Exception e) {
+                Toast.makeText(this, "Tidak bisa membuka kamera", Toast.LENGTH_SHORT).show();
+            }
+        }));
+
+        box.addView(glassOptionRow("\uD83D\uDDBC\uFE0F  Pilih Gambar dari Galeri", "Analisis / Edit", false, v -> {
+            ref[0].dismiss();
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+            pick.setType("image/*");
+            startActivityForResult(Intent.createChooser(pick, "Pilih Gambar"), REQ_GALLERY);
+        }));
+
+        box.addView(glassOptionRow("\uD83D\uDCCE  Kirim File / Dokumen", "PDF, TXT, Kode", false, v -> {
+            ref[0].dismiss();
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+            pick.setType("*/*");
+            startActivityForResult(Intent.createChooser(pick, "Pilih File"), REQ_FILE);
+        }));
+
+        box.addView(glassOptionRow(
+                imageModeActive ? "\uD83C\uDFA8  Matikan Mode Gambar AI" : "\uD83C\uDFA8  Buat / Edit Gambar dengan AI",
+                imageModeActive ? "Aktif" : "AI Studio",
+                imageModeActive,
+                v -> {
+                    imageModeActive = !imageModeActive;
+                    ref[0].dismiss();
+                    render();
+                }
+        ));
+
+        box.addView(glassOptionRow("\u2702\uFE0F  Studio Edit Foto Cepat", "Filter & Putar", false, v -> {
+            ref[0].dismiss();
+            if (pendingAttachIsImage && pendingAttachPath != null) {
+                showPhotoStudioEditor(pendingAttachPath);
+            } else {
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                pick.setType("image/*");
+                startActivityForResult(Intent.createChooser(pick, "Pilih Foto untuk Diedit"), REQ_EDIT_PICK);
+            }
+        }));
+
+        ref[0] = createGlassDialog("Lampiran & Studio Gambar", "Kirim foto, file, atau buat/edit gambar", box, null, null, null, null);
+        ref[0].show();
+    }
+
+    void showImageViewerDialog(String imagePath) {
+        Bitmap bmp = loadScaledBitmap(imagePath, 1600);
+        if (bmp == null) {
+            Toast.makeText(this, "Gambar tidak ditemukan", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout root = column();
+        root.setBackgroundColor(Color.parseColor("#0B1120"));
+        root.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        LinearLayout topBar = row();
+        topBar.setBackground(gradientBg(
+                new int[]{Color.parseColor("#1E3A8A"), Color.parseColor("#6D28D9")},
+                0, GradientDrawable.Orientation.LEFT_RIGHT
+        ));
+        topBar.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView ttl = label("\uD83D\uDDBC\uFE0F Pratinjau Gambar", 15, Color.WHITE, true);
+        ttl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        topBar.addView(ttl);
+
+        TextView closeBtn = label("Tutup \u2715", 12, Color.WHITE, true);
+        closeBtn.setBackground(roundedBg(Color.parseColor("#33FFFFFF"), 50, Color.parseColor("#66FFFFFF"), 1));
+        closeBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        closeBtn.setOnClickListener(v -> dialog.dismiss());
+        topBar.addView(closeBtn);
+        root.addView(topBar);
+
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(bmp);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setPadding(dp(10), dp(10), dp(10), dp(10));
+        iv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(iv);
+
+        LinearLayout actions = row();
+        actions.setPadding(dp(12), dp(10), dp(12), dp(16));
+        actions.setBackgroundColor(Color.parseColor("#111827"));
+
+        actions.addView(viewerActionBtn("\u2728 Edit AI", PURPLE_ACCENT, v -> {
+            dialog.dismiss();
+            setPendingAttachment(imagePath, "image/jpeg", "Edit Gambar.jpg", true);
+            imageModeActive = true;
+            activeTab = 3;
+            render();
+            Toast.makeText(this, "Ketik perintah edit gambarmu di kolom bawah", Toast.LENGTH_SHORT).show();
+        }));
+        actions.addView(viewerActionBtn("\u2702\uFE0F Filter", CYAN_ACCENT, v -> {
+            dialog.dismiss();
+            showPhotoStudioEditor(imagePath);
+        }));
+        actions.addView(viewerActionBtn("\uD83D\uDCBE Simpan", GREEN_ACCENT, v -> {
+            Uri saved = saveImageToPublicGallery(imagePath);
+            Toast.makeText(this, saved != null ? "Disimpan ke Galeri (Pictures/ZULWALLET)" : "Gagal menyimpan", Toast.LENGTH_SHORT).show();
+        }));
+        actions.addView(viewerActionBtn("\uD83D\uDCE4 Kirim", BLUE_PRIMARY, v -> {
+            Uri uri = saveImageToPublicGallery(imagePath);
+            if (uri != null) {
+                Intent sh = new Intent(Intent.ACTION_SEND);
+                sh.setType("image/jpeg");
+                sh.putExtra(Intent.EXTRA_STREAM, uri);
+                sh.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(sh, "Bagikan Gambar"));
+            }
+        }));
+        root.addView(actions);
+
+        dialog.setContentView(root);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            w.setBackgroundDrawable(new ColorDrawable(Color.parseColor("#0B1120")));
+        }
+        dialog.show();
+    }
+
+    TextView viewerActionBtn(String text, int color, View.OnClickListener listener) {
+        TextView b = label(text, 11, Color.WHITE, true);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(roundedBg(color, 12, Color.parseColor("#44FFFFFF"), 1));
+        b.setPadding(dp(8), dp(11), dp(8), dp(11));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp.leftMargin = dp(4);
+        lp.rightMargin = dp(4);
+        b.setLayoutParams(lp);
+        b.setOnClickListener(listener);
+        return b;
+    }
+
+    void showPhotoStudioEditor(String sourcePath) {
+        final Bitmap original = loadScaledBitmap(sourcePath, 1280);
+        if (original == null) {
+            Toast.makeText(this, "Gagal membuka foto", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final int[] rotation = {0};
+        final int[] activeFilter = {0};
+        final Bitmap[] currentResult = {original};
+
+        Dialog dialog = new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout root = column();
+        root.setBackgroundColor(Color.parseColor("#0B1120"));
+        root.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+
+        LinearLayout topBar = row();
+        topBar.setBackground(gradientBg(
+                new int[]{Color.parseColor("#1D4ED8"), Color.parseColor("#7C3AED")},
+                0, GradientDrawable.Orientation.LEFT_RIGHT
+        ));
+        topBar.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView ttl = label("\u2702\uFE0F ZUL Photo Studio", 15, Color.WHITE, true);
+        ttl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        topBar.addView(ttl);
+
+        TextView closeBtn = label("Batal", 12, Color.WHITE, true);
+        closeBtn.setBackground(roundedBg(Color.parseColor("#33FFFFFF"), 50, Color.parseColor("#66FFFFFF"), 1));
+        closeBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        closeBtn.setOnClickListener(v -> dialog.dismiss());
+        topBar.addView(closeBtn);
+        root.addView(topBar);
+
+        ImageView preview = new ImageView(this);
+        preview.setImageBitmap(original);
+        preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        preview.setPadding(dp(10), dp(10), dp(10), dp(10));
+        preview.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(preview);
+
+        Runnable applyEdits = () -> {
+            Bitmap edited = renderFilteredBitmap(original, activeFilter[0], rotation[0]);
+            if (currentResult[0] != original && currentResult[0] != null) {
+                currentResult[0].recycle();
+            }
+            currentResult[0] = edited;
+            preview.setImageBitmap(edited);
+        };
+
+        // Filter strip
+        HorizontalScrollView filterScroll = new HorizontalScrollView(this);
+        filterScroll.setBackgroundColor(Color.parseColor("#111827"));
+        filterScroll.setPadding(dp(10), dp(10), dp(10), dp(6));
+        LinearLayout filterRow = row();
+        String[] filterNames = {"Normal", "Cerah", "Kontras", "B&W", "Sepia", "Hangat", "Neon Cool", "Putar 90\u00B0"};
+        for (int i = 0; i < filterNames.length; i++) {
+            final int idx = i;
+            TextView chip = label(filterNames[i], 12, Color.WHITE, true);
+            chip.setBackground(roundedBg(Color.parseColor("#24FFFFFF"), 14, Color.parseColor("#55FFFFFF"), 1));
+            chip.setPadding(dp(13), dp(8), dp(13), dp(8));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            clp.rightMargin = dp(8);
+            chip.setLayoutParams(clp);
+            chip.setOnClickListener(v -> {
+                if (idx == 7) {
+                    rotation[0] = (rotation[0] + 90) % 360;
+                } else {
+                    activeFilter[0] = idx;
+                }
+                applyEdits.run();
+            });
+            filterRow.addView(chip);
+        }
+        filterScroll.addView(filterRow);
+        root.addView(filterScroll);
+
+        LinearLayout bottomBtns = row();
+        bottomBtns.setBackgroundColor(Color.parseColor("#111827"));
+        bottomBtns.setPadding(dp(12), dp(8), dp(12), dp(16));
+
+        bottomBtns.addView(viewerActionBtn("\uD83D\uDCBE Simpan Galeri", GREEN_ACCENT, v -> {
+            String savedPath = saveBitmapToAppMedia(currentResult[0], "edited_");
+            if (savedPath != null && saveImageToPublicGallery(savedPath) != null) {
+                Toast.makeText(this, "Foto hasil edit disimpan ke Galeri!", Toast.LENGTH_SHORT).show();
+            }
+        }));
+        bottomBtns.addView(viewerActionBtn("\u2728 Kirim ke ZUL AI", PURPLE_ACCENT, v -> {
+            String savedPath = saveBitmapToAppMedia(currentResult[0], "edited_");
+            dialog.dismiss();
+            if (savedPath != null) {
+                setPendingAttachment(savedPath, "image/jpeg", "Foto Edit.jpg", true);
+                activeTab = 3;
+                render();
+                Toast.makeText(this, "Foto siap dikirim / diedit lebih lanjut dengan AI", Toast.LENGTH_SHORT).show();
+            }
+        }));
+        root.addView(bottomBtns);
+
+        dialog.setContentView(root);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            w.setBackgroundDrawable(new ColorDrawable(Color.parseColor("#0B1120")));
+        }
+        dialog.show();
+    }
+
+    Bitmap renderFilteredBitmap(Bitmap src, int filterIdx, int degrees) {
+        Bitmap rotated = src;
+        if (degrees != 0) {
+            Matrix m = new Matrix();
+            m.postRotate(degrees);
+            rotated = Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
+        }
+        Bitmap out = Bitmap.createBitmap(rotated.getWidth(), rotated.getHeight(), Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ColorMatrix cm = new ColorMatrix();
+        if (filterIdx == 1) { // Cerah
+            cm.set(new float[]{
+                    1.15f, 0, 0, 0, 22,
+                    0, 1.15f, 0, 0, 22,
+                    0, 0, 1.15f, 0, 22,
+                    0, 0, 0, 1, 0
+            });
+        } else if (filterIdx == 2) { // Kontras
+            cm.set(new float[]{
+                    1.35f, 0, 0, 0, -35,
+                    0, 1.35f, 0, 0, -35,
+                    0, 0, 1.35f, 0, -35,
+                    0, 0, 0, 1, 0
+            });
+        } else if (filterIdx == 3) { // B&W
+            cm.setSaturation(0f);
+        } else if (filterIdx == 4) { // Sepia
+            cm.set(new float[]{
+                    0.393f, 0.769f, 0.189f, 0, 0,
+                    0.349f, 0.686f, 0.168f, 0, 0,
+                    0.272f, 0.534f, 0.131f, 0, 0,
+                    0, 0, 0, 1, 0
+            });
+        } else if (filterIdx == 5) { // Hangat
+            cm.set(new float[]{
+                    1.18f, 0, 0, 0, 12,
+                    0, 1.04f, 0, 0, 4,
+                    0, 0, 0.88f, 0, -8,
+                    0, 0, 0, 1, 0
+            });
+        } else if (filterIdx == 6) { // Neon Cool
+            cm.set(new float[]{
+                    0.92f, 0, 0, 0, -5,
+                    0, 1.08f, 0, 0, 10,
+                    0, 0, 1.28f, 0, 22,
+                    0, 0, 0, 1, 0
+            });
+        }
+        p.setColorFilter(new ColorMatrixColorFilter(cm));
+        c.drawBitmap(rotated, 0, 0, p);
+        if (rotated != src) rotated.recycle();
+        return out;
+    }
+
     // ==================== LIVE HTML / APP RUNNER (WEBVIEW) ====================
 
     void showHtmlPreviewDialog(String htmlCode) {
@@ -741,20 +1644,21 @@ public class MainActivity extends Activity {
     List<ChatMsg> loadChatMessages() {
         List<ChatMsg> list = new ArrayList<>();
         Cursor c = db.getReadableDatabase().rawQuery(
-                "SELECT id, role, text, created FROM ai_chat ORDER BY id ASC", null
+                "SELECT id, role, text, created, media_path FROM ai_chat ORDER BY id ASC", null
         );
         while (c.moveToNext()) {
-            list.add(new ChatMsg(c.getLong(0), c.getString(1), c.getString(2), c.getString(3)));
+            list.add(new ChatMsg(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4)));
         }
         c.close();
         return list;
     }
 
-    void saveChatMessage(String role, String text) {
+    void saveChatMessage(String role, String text, String mediaPath) {
         ContentValues cv = new ContentValues();
         cv.put("role", role);
-        cv.put("text", text);
+        cv.put("text", text == null ? "" : text);
         cv.put("created", new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date()));
+        cv.put("media_path", mediaPath == null ? "" : mediaPath);
         db.getWritableDatabase().insert("ai_chat", null, cv);
     }
 
@@ -810,6 +1714,8 @@ public class MainActivity extends Activity {
         clearBtn.setPadding(dp(11), dp(7), dp(11), dp(7));
         clearBtn.setOnClickListener(v -> {
             db.getWritableDatabase().delete("ai_chat", null, null);
+            clearPendingAttachment();
+            imageModeActive = false;
             render();
         });
         headerRow.addView(clearBtn);
@@ -824,19 +1730,18 @@ public class MainActivity extends Activity {
             LinearLayout welcome = column();
             welcome.setBackground(roundedBg(CARD_WHITE, 20, CARD_BORDER, 1));
             welcome.setPadding(dp(16), dp(16), dp(16), dp(16));
-            welcome.addView(label("Tanya atau suruh ZUL AI apa saja \u2728", 16, TEXT_PRIMARY, true));
+            welcome.addView(label("Tanya, kirim foto/file, atau buat gambar \u2728", 16, TEXT_PRIMARY, true));
             TextView wSub = label(
-                    "Bukan cuma dompet — saya bisa menjawab segala topik, membuat game/web yang langsung bisa dijalankan di sini, pasang alarm, buka YouTube/WhatsApp, sampai mencatat keuanganmu.",
+                    "Ketuk tombol + di kolom bawah untuk membuka Kamera HP, pilih gambar/file, atau masuk ke Mode Buat & Edit Gambar AI.",
                     12, TEXT_SECONDARY, false
             );
             wSub.setPadding(0, dp(6), 0, dp(12));
             welcome.addView(wSub);
 
             String[] suggestions = new String[]{
+                    "Buatkan gambar kucing astronot futuristik di bulan",
                     "Buatkan game tebak angka interaktif (HTML)",
                     "Jelaskan cara belajar bahasa Inggris cepat",
-                    "Pasang alarm jam 06:30 bangun pagi",
-                    "Cari di YouTube musik santai kerja",
                     "Catat keluar 20 MYR makan siang & analisis saldo"
             };
             for (String sug : suggestions) {
@@ -864,17 +1769,36 @@ public class MainActivity extends Activity {
                 wrap.setGravity(isUser ? Gravity.END : Gravity.START);
 
                 LinearLayout bubble = column();
+                boolean hasImg = m.mediaPath != null && !m.mediaPath.isEmpty() && new File(m.mediaPath).exists();
+
                 if (isUser) {
                     LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                     );
                     blp.leftMargin = dp(48);
                     bubble.setLayoutParams(blp);
-                    bubble.setPadding(dp(14), dp(11), dp(14), dp(11));
+                    bubble.setPadding(dp(12), dp(10), dp(12), dp(10));
                     bubble.setBackground(gradientBg(
                             new int[]{BLUE_PRIMARY, PURPLE_ACCENT}, 18, GradientDrawable.Orientation.TL_BR
                     ));
-                    bubble.addView(label(m.text, 13, Color.WHITE, false));
+                    if (hasImg) {
+                        Bitmap thumb = loadScaledBitmap(m.mediaPath, 600);
+                        if (thumb != null) {
+                            ImageView iv = new ImageView(this);
+                            iv.setImageBitmap(thumb);
+                            iv.setAdjustViewBounds(true);
+                            iv.setMaxHeight(dp(180));
+                            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(dp(180), ViewGroup.LayoutParams.WRAP_CONTENT);
+                            ivLp.bottomMargin = dp(6);
+                            iv.setLayoutParams(ivLp);
+                            iv.setOnClickListener(v -> showImageViewerDialog(m.mediaPath));
+                            bubble.addView(iv);
+                        }
+                    }
+                    if (m.text != null && !m.text.isEmpty()) {
+                        bubble.addView(label(m.text, 13, Color.WHITE, false));
+                    }
                 } else {
                     LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -884,9 +1808,29 @@ public class MainActivity extends Activity {
                     bubble.setPadding(dp(14), dp(12), dp(14), dp(12));
                     bubble.setBackground(roundedBg(CARD_WHITE, 18, CARD_BORDER, 1));
 
-                    TextView txt = label(m.text, 13, TEXT_PRIMARY, false);
-                    txt.setLineSpacing(dp(2), 1.08f);
-                    bubble.addView(txt);
+                    if (hasImg) {
+                        Bitmap img = loadScaledBitmap(m.mediaPath, 900);
+                        if (img != null) {
+                            ImageView iv = new ImageView(this);
+                            iv.setImageBitmap(img);
+                            iv.setAdjustViewBounds(true);
+                            iv.setMaxHeight(dp(260));
+                            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                            LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                            );
+                            ivLp.bottomMargin = dp(8);
+                            iv.setLayoutParams(ivLp);
+                            iv.setOnClickListener(v -> showImageViewerDialog(m.mediaPath));
+                            bubble.addView(iv);
+                        }
+                    }
+
+                    if (m.text != null && !m.text.isEmpty()) {
+                        TextView txt = label(m.text, 13, TEXT_PRIMARY, false);
+                        txt.setLineSpacing(dp(2), 1.08f);
+                        bubble.addView(txt);
+                    }
 
                     LinearLayout footerRow = row();
                     LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(
@@ -894,6 +1838,21 @@ public class MainActivity extends Activity {
                     );
                     flp.topMargin = dp(10);
                     footerRow.setLayoutParams(flp);
+
+                    if (hasImg) {
+                        TextView editBtn = label("\u2702\uFE0F Edit / Simpan", 11, Color.WHITE, true);
+                        editBtn.setBackground(gradientBg(
+                                new int[]{PURPLE_ACCENT, BLUE_PRIMARY}, 10, GradientDrawable.Orientation.LEFT_RIGHT
+                        ));
+                        editBtn.setPadding(dp(10), dp(5), dp(10), dp(5));
+                        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                        );
+                        elp.rightMargin = dp(6);
+                        editBtn.setLayoutParams(elp);
+                        editBtn.setOnClickListener(v -> showImageViewerDialog(m.mediaPath));
+                        footerRow.addView(editBtn);
+                    }
 
                     TextView copyBtn = label("\uD83D\uDCCB Salin", 11, BLUE_PRIMARY, true);
                     copyBtn.setBackground(roundedBg(Color.parseColor("#EFF6FF"), 10, Color.parseColor("#BFDBFE"), 1));
@@ -948,2082 +1907,67 @@ public class MainActivity extends Activity {
             }
         }
 
+        // Animated Modern Z-Search Thinking Card
         if (aiThinking) {
-            TextView thinking = label("\u2728 ZUL AI sedang mencari server tercepat & menyiapkan jawaban...", 12, PURPLE_ACCENT, true);
-            thinking.setBackground(roundedBg(Color.parseColor("#F5F3FF"), 16, Color.parseColor("#DDD6FE"), 1));
-            thinking.setPadding(dp(14), dp(10), dp(14), dp(10));
-            body.addView(thinking);
+            body.addView(buildZulThinkingCard(aiThinkingImageMode));
         }
 
         pageContainer.addView(body);
 
-        // Fixed Bottom Chat Input Bar (Keyboard-Safe)
+        // Fixed Bottom Chat Input Host (Preview Strip + Attachment + Prompt + Send)
         View divider = new View(this);
         divider.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
         divider.setBackgroundColor(CARD_BORDER);
         aiInputHost.addView(divider);
 
-        LinearLayout inputBar = row();
-        inputBar.setBackgroundColor(CARD_WHITE);
-        inputBar.setPadding(dp(12), dp(8), dp(12), dp(8));
-
-        EditText promptBox = new EditText(this);
-        promptBox.setHint("Tanya atau suruh ZUL AI apa saja...");
-        promptBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        promptBox.setTextColor(TEXT_PRIMARY);
-        promptBox.setHintTextColor(TEXT_SECONDARY);
-        promptBox.setFocusable(true);
-        promptBox.setFocusableInTouchMode(true);
-        promptBox.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        promptBox.setMaxLines(3);
-        promptBox.setBackground(roundedBg(BG_PAGE, 22, CARD_BORDER, 1));
-        promptBox.setPadding(dp(14), dp(10), dp(14), dp(10));
-        LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        pblp.rightMargin = dp(8);
-        promptBox.setLayoutParams(pblp);
-        promptBox.setOnClickListener(v -> {
-            v.requestFocus();
-            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null) imm.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT);
-        });
-        inputBar.addView(promptBox);
-
-        TextView sendBtn = label("\u27A4", 18, Color.WHITE, true);
-        sendBtn.setGravity(Gravity.CENTER);
-        sendBtn.setBackground(gradientBg(
-                new int[]{Color.parseColor("#06B6D4"), BLUE_PRIMARY, PURPLE_ACCENT},
-                50, GradientDrawable.Orientation.TL_BR
-        ));
-        sendBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(42), dp(42)));
-        sendBtn.setOnClickListener(v -> {
-            String text = promptBox.getText().toString().trim();
-            if (!text.isEmpty() && !aiThinking) {
-                promptBox.setText("");
-                sendOmniPrompt(text);
-            }
-        });
-        inputBar.addView(sendBtn);
-        aiInputHost.addView(inputBar);
-
-        mainScroll.post(() -> mainScroll.fullScroll(View.FOCUS_DOWN));
-    }
-
-    // ==================== ZUL AI OMNI CLOUD ENGINE (AUTO-SWITCH GEMINI + CHATGPT) ====================
-
-    void sendOmniPrompt(String userText) {
-        saveChatMessage("user", userText);
-        final String key = getActiveAiKey();
-
-        if (key.isEmpty()) {
-            String fallback = runBasicOfflineFallback(userText);
-            saveChatMessage("model", fallback);
-            render();
-            return;
-        }
-
-        aiThinking = true;
-        render();
-
-        final WalletSummary snapshot = loadSummary();
-        final List<ChatMsg> history = loadChatMessages();
-        final String dispCur = getDisplayCurrency();
-
-        new Thread(() -> {
-            String rawReply = callCloudLlm(key, snapshot, dispCur, history);
-            mainHandler.post(() -> {
-                aiThinking = false;
-                String processed = executeOmniActions(rawReply);
-                saveChatMessage("model", processed);
-                render();
-            });
-        }).start();
-    }
-
-    List<ChatMsg> buildCleanHistory(List<ChatMsg> history) {
-        List<ChatMsg> clean = new ArrayList<>();
-        int start = Math.max(0, history.size() - 10);
-        for (int i = start; i < history.size(); i++) {
-            ChatMsg m = history.get(i);
-            if (!"user".equals(m.role) && (m.text.startsWith("Gagal terhubung")
-                    || m.text.startsWith("Tidak ada koneksi")
-                    || m.text.startsWith("Otak ZUL AI Omni belum diaktivasi"))) {
-                continue;
-            }
-            if (!clean.isEmpty() && clean.get(clean.size() - 1).role.equals(m.role)) {
-                ChatMsg prev = clean.get(clean.size() - 1);
-                clean.set(clean.size() - 1, new ChatMsg(m.id, m.role, prev.text + "\n" + m.text, m.created));
-            } else {
-                clean.add(m);
-            }
-        }
-        while (!clean.isEmpty() && !"user".equals(clean.get(0).role)) {
-            clean.remove(0);
-        }
-        return clean;
-    }
-
-    String buildSystemPrompt(WalletSummary summary, String dispCur) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("Kamu adalah ZUL AI, asisten AI serba bisa tanpa batas di dalam aplikasi Android ZULWALLET. ");
-        sb.append("Kamu bisa menjawab pertanyaan apa saja dari segala bidang (sains, coding, bisnis, trading, bahasa, hiburan, cerita, resep, matematika, nasihat hidup, dll) dalam Bahasa Indonesia yang jelas, ramah, cerdas, dan langsung ke inti. ");
-        sb.append("Kamu BUKAN hanya asisten dompet; perlakukan semua permintaan user dengan penuh kemampuan. ");
-        sb.append("Jika user meminta dibuatkan aplikasi mini, game, kalkulator, atau website, berikan kode lengkap dalam satu file HTML+CSS+JS di dalam blok ```html ... ``` agar user bisa langsung menjalankannya di WebView aplikasi! ");
-        sb.append("\n\nData dompet user saat ini (hanya sebutkan jika relevan): ")
-                .append("Mata uang utama=").append(dispCur)
-                .append(", Total Aset=").append(formatMoney(summary.totalAssetConverted, dispCur))
-                .append(", Pemasukan=").append(formatMoney(summary.totalInConverted, dispCur))
-                .append(", Pengeluaran=").append(formatMoney(summary.totalOutConverted, dispCur))
-                .append(", Target=").append(prefs.getFloat("savings_goal", 1000f))
-                .append(", Budget=").append(prefs.getFloat("monthly_budget", 500f)).append(".");
-        sb.append("\n\nAKSI OTOMATIS (hanya sertakan di baris paling akhir jika user MEMINTA aksi berikut):\n")
-                .append("- Catat transaksi dompet: [[TX:IN atau OUT:ANGKA:MYR/IDR/USD/SGD:KATEGORI:CATATAN]]\n")
-                .append("- Ubah target tabungan: [[GOAL:ANGKA]]\n")
-                .append("- Ubah budget bulanan: [[BUDGET:ANGKA]]\n")
-                .append("- Catat utang/piutang: [[DEBT:UTANG atau PIUTANG:NAMA:ANGKA:MYR/IDR/USD/SGD]]\n")
-                .append("- Tambah tugas/to-do: [[TODO:ISI TUGAS]]\n")
-                .append("- Pasang alarm HP (format 24 jam): [[ALARM:JAM:MENIT:LABEL]]\n")
-                .append("- Cari di Google: [[SEARCH:KATA KUNCI]]\n")
-                .append("- Buka YouTube: [[YOUTUBE:KATA KUNCI]]\n")
-                .append("- Buka Google Maps: [[MAPS:LOKASI]]\n")
-                .append("- Kirim pesan WhatsApp: [[WA:ISI PESAN]]\n")
-                .append("- Buka link website: [[OPEN_URL:https://...]]");
-        return sb.toString();
-    }
-
-    String callCloudLlm(String key, WalletSummary summary, String dispCur, List<ChatMsg> history) {
-        String sysPrompt = buildSystemPrompt(summary, dispCur);
-        List<ChatMsg> cleanHistory = buildCleanHistory(history);
-
-        if (key.startsWith("sk-")) {
-            return callOpenAiApi(key, sysPrompt, cleanHistory);
-        }
-        return callGeminiWithAutoSwitch(key, sysPrompt, cleanHistory);
-    }
-
-    String callGeminiWithAutoSwitch(String apiKey, String sysPrompt, List<ChatMsg> history) {
-        String cached = prefs.getString("cached_gemini_model", "").trim();
-        List<String> tried = new ArrayList<>();
-        String lastError = "Tidak ada koneksi internet atau server Gemini sedang sibuk.";
-
-        // 1. Coba model tersimpan yang sebelumnya berhasil
-        if (!cached.isEmpty()) {
-            tried.add(cached);
-            ModelCallResult r = callGeminiModel(apiKey, cached, sysPrompt, history);
-            if (r.ok) return r.text;
-            lastError = r.text;
-            if (!r.retryOtherModel) return r.text;
-        }
-
-        // 2. Ambil daftar model aktif dari akun Google (prioritas Flash-Lite lalu Flash)
-        List<String> discovered = discoverGeminiModels(apiKey);
-        if (discovered.isEmpty()) {
-            discovered.add("gemini-3.8-flash");
-        }
-
-        int attempts = 0;
-        for (String model : discovered) {
-            if (tried.contains(model)) continue;
-            tried.add(model);
-            attempts++;
-            ModelCallResult r = callGeminiModel(apiKey, model, sysPrompt, history);
-            if (r.ok) {
-                prefs.edit().putString("cached_gemini_model", model).apply();
-                return r.text;
-            }
-            lastError = r.text;
-            if (!r.retryOtherModel) return r.text;
-            if (attempts >= 4) break;
-        }
-
-        return lastError + "\n\n(Model dicoba: " + joinList(tried) + ")";
-    }
-
-    List<String> discoverGeminiModels(String apiKey) {
-        List<String> liteList = new ArrayList<>();
-        List<String> flashList = new ArrayList<>();
-        List<String> otherList = new ArrayList<>();
-        HttpURLConnection conn = null;
-        try {
-            System.setProperty("http.keepAlive", "false");
-            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models?key=" + apiKey);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("GET");
-            conn.setConnectTimeout(12000);
-            conn.setReadTimeout(15000);
-            conn.setUseCaches(false);
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("Connection", "close");
-            conn.setRequestProperty("User-Agent", "ZULWALLET/3.2 (Android)");
-
-            int code = conn.getResponseCode();
-            if (code >= 200 && code < 300) {
-                String resp = readStream(conn.getInputStream());
-                JSONArray models = new JSONObject(resp).optJSONArray("models");
-                if (models != null) {
-                    for (int i = 0; i < models.length(); i++) {
-                        JSONObject obj = models.getJSONObject(i);
-                        String name = obj.optString("name", "");
-                        JSONArray methods = obj.optJSONArray("supportedGenerationMethods");
-                        boolean canGen = false;
-                        if (methods != null) {
-                            for (int j = 0; j < methods.length(); j++) {
-                                if ("generateContent".equals(methods.optString(j))) {
-                                    canGen = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if (!canGen || !name.startsWith("models/gemini")) continue;
-                        String shortName = name.substring("models/".length());
-                        String low = shortName.toLowerCase(Locale.US);
-                        if (low.contains("image") || low.contains("tts") || low.contains("audio")
-                                || low.contains("embedding") || low.contains("vision")
-                                || low.contains("robotics") || low.contains("computer-use")
-                                || low.contains("deep-research") || low.contains("aqa")
-                                || low.contains("veo") || low.contains("imagen")) {
-                            continue;
-                        }
-                        if (low.contains("flash") && low.contains("lite")) {
-                            liteList.add(shortName);
-                        } else if (low.contains("flash")) {
-                            flashList.add(shortName);
-                        } else {
-                            otherList.add(shortName);
-                        }
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-        Collections.sort(liteList, Collections.reverseOrder());
-        Collections.sort(flashList, Collections.reverseOrder());
-        Collections.sort(otherList, Collections.reverseOrder());
-
-        List<String> ranked = new ArrayList<>();
-        ranked.addAll(liteList);
-        ranked.addAll(flashList);
-        ranked.addAll(otherList);
-        return ranked;
-    }
-
-    ModelCallResult callGeminiModel(String apiKey, String model, String sysPrompt, List<ChatMsg> history) {
-        HttpURLConnection conn = null;
-        try {
-            System.setProperty("http.keepAlive", "false");
-            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + apiKey);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(12000);
-            conn.setReadTimeout(22000);
-            conn.setDoOutput(true);
-            conn.setUseCaches(false);
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("Connection", "close");
-            conn.setRequestProperty("User-Agent", "ZULWALLET/3.2 (Android)");
-
-            JSONObject root = new JSONObject();
-            JSONObject sysPart = new JSONObject().put("text", sysPrompt);
-            root.put("system_instruction", new JSONObject().put("parts", new JSONArray().put(sysPart)));
-
-            JSONArray contents = new JSONArray();
-            for (ChatMsg m : history) {
-                JSONObject item = new JSONObject();
-                item.put("role", "user".equals(m.role) ? "user" : "model");
-                item.put("parts", new JSONArray().put(new JSONObject().put("text", m.text)));
-                contents.put(item);
-            }
-            root.put("contents", contents);
-
-            byte[] outBytes = root.toString().getBytes(StandardCharsets.UTF_8);
-            conn.setFixedLengthStreamingMode(outBytes.length);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(outBytes);
-                os.flush();
-            }
-
-            int code = conn.getResponseCode();
-            String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-            if (code >= 200 && code < 300) {
-                JSONObject json = new JSONObject(resp);
-                JSONArray cands = json.optJSONArray("candidates");
-                if (cands != null && cands.length() > 0) {
-                    JSONObject content = cands.getJSONObject(0).optJSONObject("content");
-                    if (content != null) {
-                        JSONArray parts = content.optJSONArray("parts");
-                        if (parts != null && parts.length() > 0) {
-                            return new ModelCallResult(true, false, parts.getJSONObject(0).optString("text", "Maaf, tidak ada jawaban."));
-                        }
-                    }
-                }
-                return new ModelCallResult(false, true, "ZUL AI tidak mendapat respons dari " + model + ".");
-            }
-
-            String err = resp;
-            try { err = new JSONObject(resp).getJSONObject("error").optString("message", resp); } catch (Exception ignored) {}
-            boolean canSwitch = (code == 404 || code == 429 || code == 500 || code == 502 || code == 503 || code == 504);
-            return new ModelCallResult(false, canSwitch, "Gagal terhubung ke Gemini AI (" + code + "): " + err);
-        } catch (IOException e) {
-            return new ModelCallResult(false, true, "Tidak ada koneksi internet atau server sedang sibuk.\nDetail: " + e.getMessage());
-        } catch (Exception e) {
-            return new ModelCallResult(false, false, "Gagal memproses respons Gemini AI: " + e.getMessage());
-        } finally {
-            if (conn != null) conn.disconnect();
-        }
-    }
-
-    String callOpenAiApi(String apiKey, String sysPrompt, List<ChatMsg> history) {
-        String lastErr = "Tidak ada koneksi internet atau server ChatGPT sedang sibuk.";
-        for (int attempt = 1; attempt <= 2; attempt++) {
-            HttpURLConnection conn = null;
-            try {
-                System.setProperty("http.keepAlive", "false");
-                URL url = new URL("https://api.openai.com/v1/chat/completions");
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestMethod("POST");
-                conn.setConnectTimeout(15000);
-                conn.setReadTimeout(30000);
-                conn.setDoOutput(true);
-                conn.setUseCaches(false);
-                conn.setRequestProperty("Content-Type", "application/json");
-                conn.setRequestProperty("Accept", "application/json");
-                conn.setRequestProperty("Authorization", "Bearer " + apiKey);
-                conn.setRequestProperty("Connection", "close");
-                conn.setRequestProperty("User-Agent", "ZULWALLET/3.2 (Android)");
-
-                JSONArray msgs = new JSONArray();
-                msgs.put(new JSONObject().put("role", "system").put("content", sysPrompt));
-                for (ChatMsg m : history) {
-                    msgs.put(new JSONObject()
-                            .put("role", "user".equals(m.role) ? "user" : "assistant")
-                            .put("content", m.text));
-                }
-
-                JSONObject body = new JSONObject();
-                body.put("model", "gpt-4o-mini");
-                body.put("messages", msgs);
-
-                byte[] outBytes = body.toString().getBytes(StandardCharsets.UTF_8);
-                conn.setFixedLengthStreamingMode(outBytes.length);
-                try (OutputStream os = conn.getOutputStream()) {
-                    os.write(outBytes);
-                    os.flush();
-                }
-
-                int code = conn.getResponseCode();
-                String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
-                if (code >= 200 && code < 300) {
-                    JSONArray choices = new JSONObject(resp).optJSONArray("choices");
-                    if (choices != null && choices.length() > 0) {
-                        return choices.getJSONObject(0).getJSONObject("message").optString("content", "Tidak ada jawaban.");
-                    }
-                    return "ChatGPT tidak mengembalikan jawaban. Coba kirim ulang.";
-                }
-                String err = resp;
-                try { err = new JSONObject(resp).getJSONObject("error").optString("message", resp); } catch (Exception ignored) {}
-                if (code == 429) {
-                    return "Gagal terhubung ke ChatGPT (429): " + err + "\n\nCatatan: API ChatGPT (OpenAI) membutuhkan saldo kredit di platform.openai.com/settings/organization/billing.";
-                }
-                return "Gagal terhubung ke ChatGPT (" + code + "): " + err;
-            } catch (IOException e) {
-                lastErr = "Tidak ada koneksi internet atau server ChatGPT sedang sibuk.\nDetail: " + e.getMessage();
-                if (attempt == 1) {
-                    try { Thread.sleep(700); } catch (InterruptedException ignored) {}
-                }
-            } catch (Exception e) {
-                return "Gagal memproses respons ChatGPT: " + e.getMessage();
-            } finally {
-                if (conn != null) conn.disconnect();
-            }
-        }
-        return lastErr;
-    }
-
-    String joinList(List<String> list) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < list.size(); i++) {
-            if (i > 0) sb.append(", ");
-            sb.append(list.get(i));
-        }
-        return sb.toString();
-    }
-
-    String readStream(InputStream is) {
-        if (is == null) return "";
-        StringBuilder sb = new StringBuilder();
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = br.readLine()) != null) sb.append(line);
-        } catch (Exception ignored) {}
-        return sb.toString();
-    }
-
-    String executeOmniActions(String text) {
-        if (text == null) return "";
-        StringBuilder log = new StringBuilder();
-
-        // 1. Wallet TX
-        Matcher mTx = Pattern.compile("\\[\\[TX:(IN|OUT):([0-9.]+):(MYR|IDR|USD|SGD):([^:\\]]+):([^\\]]+)\\]\\]").matcher(text);
-        while (mTx.find()) {
-            try {
-                String kind = mTx.group(1);
-                double amt = Double.parseDouble(mTx.group(2));
-                String cur = mTx.group(3);
-                String cat = mTx.group(4).trim();
-                String note = mTx.group(5).trim();
-                if (amt > 0) {
-                    insertTx(kind, amt, cur, cat, note);
-                    log.append("\n\u2705 Dicatat ke dompet: ").append("IN".equals(kind) ? "+" : "-")
-                            .append(formatMoney(amt, cur)).append(" (").append(cat).append(")");
-                }
-            } catch (Exception ignored) {}
-        }
-        text = mTx.replaceAll("");
-
-        // 2. Goal & Budget
-        Matcher mGoal = Pattern.compile("\\[\\[GOAL:([0-9.]+)\\]\\]").matcher(text);
-        while (mGoal.find()) {
-            try {
-                float val = Float.parseFloat(mGoal.group(1));
-                if (val > 0) {
-                    prefs.edit().putFloat("savings_goal", val).apply();
-                    log.append("\n\u2705 Target tabungan diubah ke ").append(formatMoney(val, getDisplayCurrency()));
-                }
-            } catch (Exception ignored) {}
-        }
-        text = mGoal.replaceAll("");
-
-        Matcher mBud = Pattern.compile("\\[\\[BUDGET:([0-9.]+)\\]\\]").matcher(text);
-        while (mBud.find()) {
-            try {
-                float val = Float.parseFloat(mBud.group(1));
-                if (val > 0) {
-                    prefs.edit().putFloat("monthly_budget", val).apply();
-                    log.append("\n\u2705 Budget bulanan diubah ke ").append(formatMoney(val, getDisplayCurrency()));
-                }
-            } catch (Exception ignored) {}
-        }
-        text = mBud.replaceAll("");
-
-        // 3. Debt / Receivable
-        Matcher mDebt = Pattern.compile("\\[\\[DEBT:(UTANG|PIUTANG):([^:\\]]+):([0-9.]+):(MYR|IDR|USD|SGD)\\]\\]").matcher(text);
-        while (mDebt.find()) {
-            try {
-                ContentValues cv = new ContentValues();
-                cv.put("kind", mDebt.group(1));
-                cv.put("person", mDebt.group(2).trim());
-                cv.put("amount", Double.parseDouble(mDebt.group(3)));
-                cv.put("currency", mDebt.group(4));
-                cv.put("created", new SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(new Date()));
-                db.getWritableDatabase().insert("debts", null, cv);
-                log.append("\n\u2705 Dicatat ").append(mDebt.group(1)).append(" ").append(mDebt.group(2).trim());
-            } catch (Exception ignored) {}
-        }
-        text = mDebt.replaceAll("");
-
-        // 4. To-Do
-        Matcher mTodo = Pattern.compile("\\[\\[TODO:([^\\]]+)\\]\\]").matcher(text);
-        while (mTodo.find()) {
-            ContentValues cv = new ContentValues();
-            cv.put("task", mTodo.group(1).trim());
-            cv.put("done", 0);
-            cv.put("created", new SimpleDateFormat("dd MMM", Locale.getDefault()).format(new Date()));
-            db.getWritableDatabase().insert("todos", null, cv);
-            log.append("\n\u2705 Tugas ditambahkan: ").append(mTodo.group(1).trim());
-        }
-        text = mTodo.replaceAll("");
-
-        // 5. Android Alarm
-        Matcher mAlarm = Pattern.compile("\\[\\[ALARM:(\\d{1,2}):(\\d{1,2}):([^\\]]+)\\]\\]").matcher(text);
-        if (mAlarm.find()) {
-            try {
-                int hour = Integer.parseInt(mAlarm.group(1));
-                int min = Integer.parseInt(mAlarm.group(2));
-                String lbl = mAlarm.group(3).trim();
-                Intent i = new Intent(AlarmClock.ACTION_SET_ALARM);
-                i.putExtra(AlarmClock.EXTRA_HOUR, hour);
-                i.putExtra(AlarmClock.EXTRA_MINUTES, min);
-                i.putExtra(AlarmClock.EXTRA_MESSAGE, lbl);
-                startActivity(i);
-                log.append("\n\u23F0 Membuka aplikasi Jam untuk alarm ").append(String.format(Locale.getDefault(), "%02d:%02d", hour, min));
-            } catch (Exception ignored) {}
-        }
-        text = mAlarm.replaceAll("");
-
-        // 6. Search / YouTube / Maps / WhatsApp / URL
-        Matcher mSearch = Pattern.compile("\\[\\[SEARCH:([^\\]]+)\\]\\]").matcher(text);
-        if (mSearch.find()) {
-            String q = mSearch.group(1).trim();
-            openExternalUrl("https://www.google.com/search?q=" + urlEnc(q));
-            log.append("\n\uD83D\uDD0D Membuka pencarian Google: ").append(q);
-        }
-        text = mSearch.replaceAll("");
-
-        Matcher mYt = Pattern.compile("\\[\\[YOUTUBE:([^\\]]+)\\]\\]").matcher(text);
-        if (mYt.find()) {
-            String q = mYt.group(1).trim();
-            openExternalUrl("https://www.youtube.com/results?search_query=" + urlEnc(q));
-            log.append("\n\u25B6\uFE0F Membuka YouTube: ").append(q);
-        }
-        text = mYt.replaceAll("");
-
-        Matcher mMaps = Pattern.compile("\\[\\[MAPS:([^\\]]+)\\]\\]").matcher(text);
-        if (mMaps.find()) {
-            String q = mMaps.group(1).trim();
-            openExternalUrl("https://www.google.com/maps/search/?api=1&query=" + urlEnc(q));
-            log.append("\n\uD83D\uDCCD Membuka Google Maps: ").append(q);
-        }
-        text = mMaps.replaceAll("");
-
-        Matcher mWa = Pattern.compile("\\[\\[WA:([^\\]]+)\\]\\]").matcher(text);
-        if (mWa.find()) {
-            String msg = mWa.group(1).trim();
-            openExternalUrl("https://wa.me/?text=" + urlEnc(msg));
-            log.append("\n\uD83D\uDCAC Membuka WhatsApp dengan pesan siap kirim");
-        }
-        text = mWa.replaceAll("");
-
-        Matcher mUrl = Pattern.compile("\\[\\[OPEN_URL:(https?://[^\\]]+)\\]\\]").matcher(text);
-        if (mUrl.find()) {
-            String u = mUrl.group(1).trim();
-            openExternalUrl(u);
-            log.append("\n\uD83C\uDF10 Membuka: ").append(u);
-        }
-        text = mUrl.replaceAll("");
-
-        return text.trim() + log.toString();
-    }
-
-    void openExternalUrl(String url) {
-        try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        } catch (Exception e) {
-            Toast.makeText(this, "Tidak ada aplikasi untuk membuka tautan", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    String urlEnc(String s) {
-        try {
-            return URLEncoder.encode(s, "UTF-8");
-        } catch (Exception e) {
-            return s;
-        }
-    }
-
-    String runBasicOfflineFallback(String raw) {
-        return "Otak ZUL AI Omni belum diaktivasi.\n\n"
-                + "Agar ZUL AI bisa menjawab dan melakukan APA SAJA tanpa batas:\n"
-                + "1. Buka tab Profile \u2192 Aktivasi ZUL AI (Gemini / ChatGPT) lalu tempel API Key Gemini (AIza...) atau ChatGPT (sk-...), ATAU\n"
-                + "2. Simpan kuncinya di GitHub Secrets dengan nama ZUL_AI_KEY lalu build ulang.";
-    }
-
-    void showAiActivationDialog() {
-        LinearLayout box = column();
-        box.addView(glassFieldLabel("API KEY GEMINI (AIza...) ATAU CHATGPT (sk-...)"));
-        EditText keyInput = glassInput("Tempel kunci AIza... atau sk-...", prefs.getString("zul_ai_key", ""),
-                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        box.addView(keyInput);
-
-        TextView note = label(
-                !"__ZUL_AI_KEY__".equals(EMBEDDED_AI_KEY) && !EMBEDDED_AI_KEY.isEmpty()
-                        ? "\u2705 Kunci bawaan dari GitHub Secrets sudah tertanam (" + getProviderLabel(EMBEDDED_AI_KEY) + "). Kolom ini opsional untuk menggantinya."
-                        : "\u2022 Gemini (Gratis): aistudio.google.com/apikey\n\u2022 ChatGPT (OpenAI): platform.openai.com/api-keys",
-                11, Color.parseColor("#CBD5E1"), false
-        );
-        box.addView(note);
-
-        final Dialog[] ref = new Dialog[1];
-        ref[0] = createGlassDialog("Aktivasi ZUL AI Omni", "Pilih Gemini atau ChatGPT sesuai kunci", box, null, null, "Simpan", () -> {
-            String k = keyInput.getText().toString().trim();
-            prefs.edit()
-                    .putString("zul_ai_key", k)
-                    .remove("cached_gemini_model")
-                    .apply();
-            Toast.makeText(this, k.isEmpty() ? "Kunci manual dihapus" : "Aktif: " + getProviderLabel(k), Toast.LENGTH_SHORT).show();
-            ref[0].dismiss();
-            render();
-        });
-        ref[0].show();
-    }
-
-    // ==================== HOME TAB ====================
-
-    void renderHome(WalletSummary summary) {
-        String dispCur = getDisplayCurrency();
-        boolean hidden = isBalanceHidden();
-
-        FrameLayout heroWrapper = new FrameLayout(this);
-
-        LinearLayout heroBg = column();
-        heroBg.setBackground(gradientBg(
-                new int[]{Color.parseColor("#1D4ED8"), Color.parseColor("#3B82F6"), Color.parseColor("#4C1D95")},
-                0, GradientDrawable.Orientation.TL_BR
-        ));
-        heroBg.setPadding(dp(16), statusBarInset + dp(12), dp(16), dp(68));
-
-        LinearLayout topRow = row();
-
-        LinearLayout regionPill = row();
-        regionPill.setBackground(roundedBg(Color.parseColor("#33FFFFFF"), 50, Color.parseColor("#55FFFFFF"), 1));
-        regionPill.setPadding(dp(10), dp(6), dp(12), dp(6));
-        regionPill.addView(label(flagFor(dispCur) + "  " + dispCur + " \u25BE", 12, Color.WHITE, true));
-        regionPill.setOnClickListener(v -> showCurrencySelector());
-        topRow.addView(regionPill);
-
-        LinearLayout searchPill = row();
-        LinearLayout.LayoutParams splp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        splp.leftMargin = dp(10);
-        searchPill.setLayoutParams(splp);
-        searchPill.setBackground(roundedBg(Color.WHITE, 50, 0, 0));
-        searchPill.setPadding(dp(14), dp(8), dp(12), dp(8));
-        searchPill.addView(label("\u2728  Tanya ZUL AI apa saja...", 12, BLUE_PRIMARY, true));
-        searchPill.setOnClickListener(v -> {
-            activeTab = 3;
-            render();
-        });
-        topRow.addView(searchPill);
-        heroBg.addView(topRow);
-
-        LinearLayout balRow = row();
-        LinearLayout.LayoutParams brlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        brlp.topMargin = dp(18);
-        balRow.setLayoutParams(brlp);
-
-        LinearLayout balCol = column();
-        balCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        LinearLayout labelRow = row();
-        labelRow.addView(label("Total aset  ", 13, Color.parseColor("#E0E7FF"), false));
-        TextView eyeBtn = label(hidden ? "\uD83D\uDE48" : "\uD83D\uDC41\uFE0F", 14, Color.WHITE, false);
-        eyeBtn.setPadding(dp(4), dp(2), dp(8), dp(2));
-        eyeBtn.setOnClickListener(v -> {
-            prefs.edit().putBoolean("hide_balance", !hidden).apply();
-            render();
-        });
-        labelRow.addView(eyeBtn);
-        balCol.addView(labelRow);
-
-        LinearLayout amtRow = row();
-        amtRow.setPadding(0, dp(4), 0, 0);
-        String balText = hidden ? symbolFor(dispCur) + "\u2022\u2022\u2022\u2022\u2022" : formatMoney(summary.totalAssetConverted, dispCur);
-        amtRow.addView(label(balText, 27, Color.WHITE, true));
-
-        boolean pinActive = !prefs.getString("pin_code", "").isEmpty();
-        TextView shieldIcon = label(pinActive ? " \uD83D\uDEE1\uFE0F" : " \uD83D\uDD13", 16, Color.WHITE, false);
-        shieldIcon.setOnClickListener(v -> showPinSetupDialog());
-        amtRow.addView(shieldIcon);
-        balCol.addView(amtRow);
-        balRow.addView(balCol);
-
-        TextView addMoneyBtn = label("Tambah saldo  \u203A", 12, Color.WHITE, true);
-        addMoneyBtn.setBackground(roundedBg(Color.parseColor("#2AFFFFFF"), 50, Color.parseColor("#99FFFFFF"), 1));
-        addMoneyBtn.setPadding(dp(14), dp(9), dp(14), dp(9));
-        addMoneyBtn.setOnClickListener(v -> transactionDialog("IN"));
-        balRow.addView(addMoneyBtn);
-
-        heroBg.addView(balRow);
-        heroWrapper.addView(heroBg);
-
-        LinearLayout quickCard = row();
-        FrameLayout.LayoutParams qclp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        qclp.gravity = Gravity.BOTTOM;
-        qclp.leftMargin = dp(16);
-        qclp.rightMargin = dp(16);
-        qclp.topMargin = statusBarInset + dp(138);
-        quickCard.setLayoutParams(qclp);
-        quickCard.setBackground(roundedBg(CARD_WHITE, 20, CARD_BORDER, 1));
-        quickCard.setPadding(dp(8), dp(14), dp(8), dp(14));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            quickCard.setElevation(dp(6));
-        }
-
-        quickCard.addView(quickIconButton("Pemasukan", IconView.TYPE_MONEY_BAG, Color.parseColor("#FEF3C7"), AMBER_ACCENT, v -> transactionDialog("IN")));
-        quickCard.addView(quickIconButton("Pengeluaran", IconView.TYPE_RECEIPT, Color.parseColor("#FFE4E6"), RED_ACCENT, v -> transactionDialog("OUT")));
-        quickCard.addView(quickIconButton("Transfer", IconView.TYPE_TRANSFER, Color.parseColor("#EDE9FE"), PURPLE_ACCENT, v -> transferDialog()));
-        quickCard.addView(quickIconButton("Konversi", IconView.TYPE_EXCHANGE, Color.parseColor("#E0F2FE"), CYAN_ACCENT, v -> showConverterDialog()));
-
-        heroWrapper.addView(quickCard);
-        pageContainer.addView(heroWrapper);
-
-        LinearLayout body = column();
-        body.setPadding(dp(16), dp(14), dp(16), dp(24));
-
-        LinearLayout twinRow = row();
-        twinRow.addView(buildGoalCard(summary, dispCur, hidden));
-        View gap = new View(this);
-        gap.setLayoutParams(new LinearLayout.LayoutParams(dp(10), 1));
-        twinRow.addView(gap);
-        twinRow.addView(buildBudgetCard(summary, dispCur, hidden));
-        body.addView(twinRow);
-
-        LinearLayout banner = row();
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        blp.topMargin = dp(14);
-        banner.setLayoutParams(blp);
-        banner.setBackground(gradientBg(
-                new int[]{Color.parseColor("#EDE9FE"), Color.parseColor("#DBEAFE")},
-                18, GradientDrawable.Orientation.LEFT_RIGHT
-        ));
-        banner.setPadding(dp(16), dp(14), dp(14), dp(14));
-        banner.setOnClickListener(v -> {
-            activeTab = 3;
-            render();
-        });
-
-        LinearLayout bInfo = column();
-        bInfo.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bInfo.addView(label("\u2728 ZUL AI Omni", 14, PURPLE_ACCENT, true));
-        TextView tipLbl = label("Tanya apa saja, buat game/web live, pasang alarm, & atur keuangan", 12, Color.parseColor("#334155"), false);
-        tipLbl.setPadding(0, dp(3), 0, 0);
-        bInfo.addView(tipLbl);
-        banner.addView(bInfo);
-
-        IconView aiIco = new IconView(this, IconView.TYPE_AI, Color.WHITE, PURPLE_ACCENT);
-        aiIco.setLayoutParams(new LinearLayout.LayoutParams(dp(42), dp(42)));
-        banner.addView(aiIco);
-        body.addView(banner);
-
-        TextView recTitle = label("Fitur Canggih", 15, TEXT_PRIMARY, true);
-        recTitle.setPadding(0, dp(18), 0, dp(10));
-        body.addView(recTitle);
-
-        LinearLayout recGrid = row();
-        recGrid.setBackground(roundedBg(CARD_WHITE, 18, CARD_BORDER, 1));
-        recGrid.setPadding(dp(6), dp(14), dp(6), dp(14));
-        recGrid.addView(gridFeatureButton("Kunci PIN", IconView.TYPE_SHIELD, BLUE_PRIMARY, v -> showPinSetupDialog()));
-        recGrid.addView(gridFeatureButton("Laporan", IconView.TYPE_CHART, GREEN_ACCENT, v -> showAnalyticsDialog(summary)));
-        recGrid.addView(gridFeatureButton("Kurs Mata Uang", IconView.TYPE_EXCHANGE, AMBER_ACCENT, v -> showConverterDialog()));
-        recGrid.addView(gridFeatureButton("Export Data", IconView.TYPE_EXPORT, PURPLE_ACCENT, v -> exportSummary(summary)));
-        body.addView(recGrid);
-
-        TextView wTitle = label("Dompet Mata Uang", 15, TEXT_PRIMARY, true);
-        wTitle.setPadding(0, dp(18), 0, dp(10));
-        body.addView(wTitle);
-
-        if (summary.balances.isEmpty()) {
-            body.addView(emptyCard("Belum ada saldo. Ketuk tombol + di bawah untuk mulai mencatat."));
-        } else {
-            for (Map.Entry<String, Double> entry : summary.balances.entrySet()) {
-                LinearLayout card = row();
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+        // Optional Image Mode Banner / Pending Attachment Strip
+        if (imageModeActive || pendingAttachPath != null) {
+            LinearLayout strip = column();
+            strip.setBackgroundColor(Color.parseColor("#F8FAFC"));
+            strip.setPadding(dp(12), dp(8), dp(12), dp(4));
+
+            if (imageModeActive) {
+                LinearLayout modeRow = row();
+                modeRow.setBackground(roundedBg(Color.parseColor("#EDE9FE"), 12, Color.parseColor("#C4B5FD"), 1));
+                modeRow.setPadding(dp(10), dp(6), dp(10), dp(6));
+                LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 );
-                clp.bottomMargin = dp(8);
-                card.setLayoutParams(clp);
-                card.setBackground(roundedBg(CARD_WHITE, 16, CARD_BORDER, 1));
-                card.setPadding(dp(14), dp(12), dp(14), dp(12));
-
-                TextView curLbl = label(flagFor(entry.getKey()) + "   " + entry.getKey(), 14, TEXT_PRIMARY, true);
-                curLbl.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                card.addView(curLbl);
-
-                String valStr = hidden ? symbolFor(entry.getKey()) + "\u2022\u2022\u2022\u2022" : formatMoney(entry.getValue(), entry.getKey());
-                card.addView(label(valStr, 15, entry.getValue() >= 0 ? TEXT_PRIMARY : RED_ACCENT, true));
-                body.addView(card);
-            }
-        }
-
-        LinearLayout recentHdr = row();
-        LinearLayout.LayoutParams rhlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        rhlp.topMargin = dp(12);
-        rhlp.bottomMargin = dp(8);
-        recentHdr.setLayoutParams(rhlp);
-
-        TextView rTitle = label("Transaksi Terbaru", 15, TEXT_PRIMARY, true);
-        rTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        recentHdr.addView(rTitle);
-
-        TextView seeAll = label("Lihat semua \u203A", 12, BLUE_PRIMARY, true);
-        seeAll.setOnClickListener(v -> {
-            activeTab = 1;
-            render();
-        });
-        recentHdr.addView(seeAll);
-        body.addView(recentHdr);
-
-        if (summary.allItems.isEmpty()) {
-            body.addView(emptyCard("Belum ada riwayat transaksi."));
-        } else {
-            int limit = Math.min(5, summary.allItems.size());
-            for (int i = 0; i < limit; i++) {
-                body.addView(buildTxCard(summary.allItems.get(i)));
-            }
-        }
-
-        pageContainer.addView(body);
-    }
-
-    LinearLayout buildGoalCard(WalletSummary summary, String dispCur, boolean hidden) {
-        double goal = prefs.getFloat("savings_goal", 1000f);
-        double pct = goal > 0 ? Math.max(0, Math.min(100, (summary.totalAssetConverted / goal) * 100.0)) : 0;
-
-        LinearLayout card = column();
-        card.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        card.setBackground(roundedBg(CARD_WHITE, 16, CARD_BORDER, 1));
-        card.setPadding(dp(12), dp(12), dp(12), dp(12));
-        card.setOnClickListener(v -> showGoalBudgetDialog(true));
-
-        LinearLayout top = row();
-        IconView ico = new IconView(this, IconView.TYPE_GOAL, GREEN_ACCENT, Color.parseColor("#DCFCE7"));
-        ico.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
-        top.addView(ico);
-
-        LinearLayout txt = column();
-        txt.setPadding(dp(8), 0, 0, 0);
-        txt.addView(label("Target Tabungan", 12, TEXT_PRIMARY, true));
-        String targetStr = hidden ? "\u2022\u2022\u2022\u2022" : formatMoney(goal, dispCur);
-        txt.addView(label(targetStr, 11, TEXT_SECONDARY, false));
-        top.addView(txt);
-        card.addView(top);
-
-        card.addView(progressBar((int) pct, GREEN_ACCENT, false));
-        TextView pctLbl = label(String.format(Locale.getDefault(), "%.0f%% tercapai", pct), 10, GREEN_ACCENT, true);
-        pctLbl.setPadding(0, dp(4), 0, 0);
-        card.addView(pctLbl);
-        return card;
-    }
-
-    LinearLayout buildBudgetCard(WalletSummary summary, String dispCur, boolean hidden) {
-        double budget = prefs.getFloat("monthly_budget", 500f);
-        double pct = budget > 0 ? Math.max(0, Math.min(100, (summary.totalOutConverted / budget) * 100.0)) : 0;
-        int barColor = pct >= 85 ? RED_ACCENT : (pct >= 60 ? AMBER_ACCENT : BLUE_PRIMARY);
-
-        LinearLayout card = column();
-        card.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        card.setBackground(roundedBg(CARD_WHITE, 16, CARD_BORDER, 1));
-        card.setPadding(dp(12), dp(12), dp(12), dp(12));
-        card.setOnClickListener(v -> showGoalBudgetDialog(false));
-
-        LinearLayout top = row();
-        IconView ico = new IconView(this, IconView.TYPE_BUDGET, barColor, Color.parseColor("#DBEAFE"));
-        ico.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
-        top.addView(ico);
-
-        LinearLayout txt = column();
-        txt.setPadding(dp(8), 0, 0, 0);
-        txt.addView(label("Budget Keluar", 12, TEXT_PRIMARY, true));
-        String bStr = hidden ? "\u2022\u2022\u2022\u2022" : formatMoney(budget, dispCur);
-        txt.addView(label(bStr, 11, TEXT_SECONDARY, false));
-        top.addView(txt);
-        card.addView(top);
-
-        card.addView(progressBar((int) pct, barColor, false));
-        TextView pctLbl = label(String.format(Locale.getDefault(), "%.0f%% terpakai", pct), 10, barColor, true);
-        pctLbl.setPadding(0, dp(4), 0, 0);
-        card.addView(pctLbl);
-        return card;
-    }
-
-    View progressBar(int percent, int color, boolean darkBg) {
-        FrameLayout track = new FrameLayout(this);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(6)
-        );
-        tlp.topMargin = dp(10);
-        track.setLayoutParams(tlp);
-        track.setBackground(roundedBg(
-                Color.parseColor(darkBg ? "#33FFFFFF" : "#E2E8F0"), 20, 0, 0
-        ));
-
-        LinearLayout fillWrap = row();
-        fillWrap.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-        ));
-        int p = Math.max(0, Math.min(100, percent));
-        if (p > 0) {
-            View fill = new View(this);
-            fill.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, p));
-            fill.setBackground(roundedBg(color, 20, 0, 0));
-            fillWrap.addView(fill);
-        }
-        if (p < 100) {
-            View rest = new View(this);
-            rest.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 100 - p));
-            fillWrap.addView(rest);
-        }
-        track.addView(fillWrap);
-        return track;
-    }
-
-    // ==================== ACTIVITY TAB ====================
-
-    void renderActivityTab(WalletSummary summary) {
-        LinearLayout top = column();
-        top.setBackground(gradientBg(
-                new int[]{Color.parseColor("#1D4ED8"), Color.parseColor("#4338CA")},
-                0, GradientDrawable.Orientation.LEFT_RIGHT
-        ));
-        top.setPadding(dp(16), statusBarInset + dp(14), dp(16), dp(18));
-        top.addView(label("Riwayat Transaksi", 20, Color.WHITE, true));
-
-        EditText searchBox = new EditText(this);
-        searchBox.setHint("Cari kategori atau catatan...");
-        searchBox.setText(searchQuery);
-        searchBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        searchBox.setTextColor(TEXT_PRIMARY);
-        searchBox.setHintTextColor(TEXT_SECONDARY);
-        searchBox.setSingleLine(true);
-        searchBox.setBackground(roundedBg(Color.WHITE, 50, 0, 0));
-        searchBox.setPadding(dp(16), dp(10), dp(16), dp(10));
-        LinearLayout.LayoutParams sblp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        sblp.topMargin = dp(12);
-        searchBox.setLayoutParams(sblp);
-        top.addView(searchBox);
-        pageContainer.addView(top);
-
-        LinearLayout body = column();
-        body.setPadding(dp(16), dp(12), dp(16), dp(24));
-
-        LinearLayout pills = row();
-        String[] opts = {"ALL", "MYR", "IDR", "USD", "SGD"};
-        for (String opt : opts) {
-            boolean sel = opt.equals(filterCurrency);
-            TextView pill = label("ALL".equals(opt) ? "Semua" : opt, 12, sel ? Color.WHITE : TEXT_PRIMARY, true);
-            pill.setBackground(roundedBg(sel ? BLUE_PRIMARY : CARD_WHITE, 50, CARD_BORDER, sel ? 0 : 1));
-            pill.setPadding(dp(12), dp(6), dp(12), dp(6));
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            plp.rightMargin = dp(6);
-            pill.setLayoutParams(plp);
-            pill.setOnClickListener(v -> {
-                filterCurrency = opt;
-                render();
-            });
-            pills.addView(pill);
-        }
-        body.addView(pills);
-
-        LinearLayout listWrap = column();
-        LinearLayout.LayoutParams lwlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        lwlp.topMargin = dp(12);
-        listWrap.setLayoutParams(lwlp);
-        body.addView(listWrap);
-
-        Runnable populateList = () -> {
-            listWrap.removeAllViews();
-            String q = searchQuery.toLowerCase(Locale.getDefault()).trim();
-            int count = 0;
-            for (TxItem item : summary.allItems) {
-                boolean curMatch = "ALL".equals(filterCurrency) || filterCurrency.equals(item.currency);
-                boolean qMatch = q.isEmpty()
-                        || item.category.toLowerCase(Locale.getDefault()).contains(q)
-                        || item.note.toLowerCase(Locale.getDefault()).contains(q)
-                        || item.currency.toLowerCase(Locale.getDefault()).contains(q);
-                if (curMatch && qMatch) {
-                    listWrap.addView(buildTxCard(item));
-                    count++;
-                }
-            }
-            if (count == 0) {
-                listWrap.addView(emptyCard("Tidak ada transaksi yang cocok."));
-            }
-        };
-        populateList.run();
-
-        searchBox.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
-                searchQuery = s.toString();
-                populateList.run();
-            }
-            @Override public void afterTextChanged(Editable s) {}
-        });
-
-        pageContainer.addView(body);
-    }
-
-    // ==================== PROFILE / SETTINGS TAB ====================
-
-    void renderProfileTab(WalletSummary summary) {
-        LinearLayout top = column();
-        top.setBackground(gradientBg(
-                new int[]{Color.parseColor("#1D4ED8"), Color.parseColor("#4C1D95")},
-                0, GradientDrawable.Orientation.TL_BR
-        ));
-        top.setPadding(dp(18), statusBarInset + dp(18), dp(18), dp(22));
-        top.addView(label("ZULWALLET Pro", 22, Color.WHITE, true));
-        TextView sub = label("Pengaturan ZUL AI (Gemini / ChatGPT), keamanan, & data", 12, Color.parseColor("#DBEAFE"), false);
-        sub.setPadding(0, dp(4), 0, 0);
-        top.addView(sub);
-        pageContainer.addView(top);
-
-        LinearLayout body = column();
-        body.setPadding(dp(16), dp(14), dp(16), dp(24));
-
-        String activeKey = getActiveAiKey();
-        body.addView(settingRow(
-                "Aktivasi ZUL AI (Gemini / ChatGPT)",
-                activeKey.isEmpty() ? "Belum aktif \u2022 Ketuk untuk pasang kunci" : "Aktif \u2022 " + getProviderLabel(activeKey),
-                IconView.TYPE_AI, PURPLE_ACCENT, v -> showAiActivationDialog()
-        ));
-
-        boolean pinActive = !prefs.getString("pin_code", "").isEmpty();
-        body.addView(settingRow(
-                "Kunci PIN Aplikasi",
-                pinActive ? "Aktif (4 digit)" : "Nonaktif \u2022 Ketuk untuk aktifkan",
-                IconView.TYPE_SHIELD, BLUE_PRIMARY, v -> showPinSetupDialog()
-        ));
-        body.addView(settingRow(
-                "Target Tabungan",
-                formatMoney(prefs.getFloat("savings_goal", 1000f), getDisplayCurrency()),
-                IconView.TYPE_GOAL, GREEN_ACCENT, v -> showGoalBudgetDialog(true)
-        ));
-        body.addView(settingRow(
-                "Batas Budget Bulanan",
-                formatMoney(prefs.getFloat("monthly_budget", 500f), getDisplayCurrency()),
-                IconView.TYPE_BUDGET, AMBER_ACCENT, v -> showGoalBudgetDialog(false)
-        ));
-        body.addView(settingRow(
-                "Atur Kurs Konversi",
-                String.format(Locale.getDefault(), "1 MYR = %.0f IDR", prefs.getFloat("rate_myr_idr", 3650f)),
-                IconView.TYPE_EXCHANGE, CYAN_ACCENT, v -> showRateSettingsDialog()
-        ));
-        body.addView(settingRow(
-                "Export & Bagikan Laporan",
-                summary.allItems.size() + " transaksi tersimpan",
-                IconView.TYPE_EXPORT, PURPLE_ACCENT, v -> exportSummary(summary)
-        ));
-
-        TextView ver = label("ZULWALLET 3.2 \u2022 Auto-Switch Gemini & ChatGPT", 11, TEXT_SECONDARY, false);
-        ver.setGravity(Gravity.CENTER);
-        ver.setPadding(0, dp(18), 0, dp(8));
-        body.addView(ver);
-
-        pageContainer.addView(body);
-    }
-
-    LinearLayout settingRow(String title, String subtitle, int iconType, int color, View.OnClickListener listener) {
-        LinearLayout card = row();
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        lp.bottomMargin = dp(10);
-        card.setLayoutParams(lp);
-        card.setBackground(roundedBg(CARD_WHITE, 16, CARD_BORDER, 1));
-        card.setPadding(dp(14), dp(14), dp(14), dp(14));
-        card.setOnClickListener(listener);
-
-        IconView ico = new IconView(this, iconType, color, Color.parseColor("#EFF6FF"));
-        ico.setLayoutParams(new LinearLayout.LayoutParams(dp(40), dp(40)));
-        card.addView(ico);
-
-        LinearLayout info = column();
-        info.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        info.setPadding(dp(12), 0, dp(8), 0);
-        info.addView(label(title, 14, TEXT_PRIMARY, true));
-        info.addView(label(subtitle, 12, TEXT_SECONDARY, false));
-        card.addView(info);
-
-        card.addView(label("\u203A", 20, TEXT_SECONDARY, true));
-        return card;
-    }
-
-    // ==================== BOTTOM NAVIGATION BAR ====================
-
-    void renderBottomNav() {
-        LinearLayout bar = row();
-        bar.setBackgroundColor(CARD_WHITE);
-        bar.setPadding(dp(6), dp(8), dp(6), dp(8));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            bar.setElevation(dp(10));
-        }
-
-        View topLine = new View(this);
-        topLine.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
-        topLine.setBackgroundColor(CARD_BORDER);
-        bottomNavHost.addView(topLine);
-
-        bar.addView(navItem("Home", IconView.TYPE_HOME, activeTab == 0, v -> {
-            activeTab = 0;
-            render();
-        }));
-        bar.addView(navItem("ZUL AI", IconView.TYPE_AI, activeTab == 3, v -> {
-            activeTab = 3;
-            render();
-        }));
-
-        LinearLayout centerWrap = column();
-        centerWrap.setGravity(Gravity.CENTER);
-        centerWrap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        FrameLayout fab = new FrameLayout(this);
-        fab.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
-        fab.setBackground(gradientBg(
-                new int[]{Color.parseColor("#06B6D4"), Color.parseColor("#3B82F6"), Color.parseColor("#8B5CF6")},
-                50, GradientDrawable.Orientation.TL_BR
-        ));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            fab.setElevation(dp(4));
-        }
-        IconView plusIcon = new IconView(this, IconView.TYPE_PLUS, Color.WHITE, Color.TRANSPARENT);
-        plusIcon.setLayoutParams(new FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER));
-        fab.addView(plusIcon);
-        fab.setOnClickListener(v -> showQuickAddMenu());
-        centerWrap.addView(fab);
-        bar.addView(centerWrap);
-
-        bar.addView(navItem("Activity", IconView.TYPE_ACTIVITY, activeTab == 1, v -> {
-            activeTab = 1;
-            render();
-        }));
-        bar.addView(navItem("Profile", IconView.TYPE_PROFILE, activeTab == 2, v -> {
-            activeTab = 2;
-            render();
-        }));
-
-        bottomNavHost.addView(bar);
-    }
-
-    LinearLayout navItem(String text, int iconType, boolean active, View.OnClickListener listener) {
-        LinearLayout wrap = column();
-        wrap.setGravity(Gravity.CENTER);
-        wrap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        wrap.setOnClickListener(listener);
-
-        int color = active ? (iconType == IconView.TYPE_AI ? PURPLE_ACCENT : BLUE_PRIMARY) : TEXT_SECONDARY;
-        IconView ico = new IconView(this, iconType, color, Color.TRANSPARENT);
-        ico.setLayoutParams(new LinearLayout.LayoutParams(dp(24), dp(24)));
-        wrap.addView(ico);
-
-        TextView lbl = label(text, 10, color, active);
-        lbl.setPadding(0, dp(3), 0, 0);
-        wrap.addView(lbl);
-        return wrap;
-    }
-
-    // ==================== ICON BUTTON BUILDERS ====================
-
-    LinearLayout quickIconButton(String title, int iconType, int tileBg, int iconColor, View.OnClickListener listener) {
-        LinearLayout wrap = column();
-        wrap.setGravity(Gravity.CENTER_HORIZONTAL);
-        wrap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        wrap.setOnClickListener(listener);
-
-        IconView ico = new IconView(this, iconType, iconColor, tileBg);
-        ico.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(48)));
-        wrap.addView(ico);
-
-        TextView lbl = label(title, 11, TEXT_PRIMARY, true);
-        lbl.setGravity(Gravity.CENTER);
-        lbl.setPadding(0, dp(7), 0, 0);
-        wrap.addView(lbl);
-        return wrap;
-    }
-
-    LinearLayout gridFeatureButton(String title, int iconType, int iconColor, View.OnClickListener listener) {
-        LinearLayout wrap = column();
-        wrap.setGravity(Gravity.CENTER_HORIZONTAL);
-        wrap.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        wrap.setOnClickListener(listener);
-
-        IconView ico = new IconView(this, iconType, iconColor, Color.parseColor("#F1F5F9"));
-        ico.setLayoutParams(new LinearLayout.LayoutParams(dp(42), dp(42)));
-        wrap.addView(ico);
-
-        TextView lbl = label(title, 10, TEXT_PRIMARY, false);
-        lbl.setGravity(Gravity.CENTER);
-        lbl.setPadding(0, dp(6), 0, 0);
-        wrap.addView(lbl);
-        return wrap;
-    }
-
-    LinearLayout buildTxCard(TxItem item) {
-        LinearLayout card = row();
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        clp.bottomMargin = dp(8);
-        card.setLayoutParams(clp);
-        card.setBackground(roundedBg(CARD_WHITE, 16, CARD_BORDER, 1));
-        card.setPadding(dp(12), dp(11), dp(12), dp(11));
-
-        boolean isIn = "IN".equals(item.kind);
-        IconView ico = new IconView(
-                this,
-                isIn ? IconView.TYPE_MONEY_BAG : IconView.TYPE_RECEIPT,
-                isIn ? GREEN_ACCENT : RED_ACCENT,
-                Color.parseColor(isIn ? "#ECFDF5" : "#FFF1F2")
-        );
-        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(38), dp(38));
-        ilp.rightMargin = dp(10);
-        ico.setLayoutParams(ilp);
-        card.addView(ico);
-
-        LinearLayout info = column();
-        info.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        info.addView(label(item.category + " \u2022 " + item.note, 13, TEXT_PRIMARY, true));
-        TextView meta = label(item.created + " \u2022 " + item.currency, 11, TEXT_SECONDARY, false);
-        meta.setPadding(0, dp(2), 0, 0);
-        info.addView(meta);
-        card.addView(info);
-
-        String prefix = isIn ? "+ " : "- ";
-        card.addView(label(prefix + formatMoney(item.amount, item.currency), 13, isIn ? GREEN_ACCENT : RED_ACCENT, true));
-
-        card.setOnLongClickListener(v -> {
-            LinearLayout box = column();
-            box.addView(label(item.category + " (" + prefix + formatMoney(item.amount, item.currency) + ")", 14, Color.WHITE, true));
-            TextView sub = label("Transaksi yang dihapus tidak dapat dikembalikan.", 12, Color.parseColor("#CBD5E1"), false);
-            sub.setPadding(0, dp(6), 0, 0);
-            box.addView(sub);
-
-            final Dialog[] ref = new Dialog[1];
-            ref[0] = createGlassDialog("Hapus Transaksi?", null, box, null, null, "Hapus", () -> {
-                db.getWritableDatabase().delete("tx", "rowid=?", new String[]{String.valueOf(item.rowId)});
-                ref[0].dismiss();
-                render();
-            });
-            ref[0].show();
-            return true;
-        });
-        return card;
-    }
-
-    // ==================== GLASS DIALOGS ====================
-
-    void showQuickAddMenu() {
-        LinearLayout box = column();
-        final Dialog[] ref = new Dialog[1];
-
-        box.addView(glassOptionRow("\u2728  Buka ZUL AI Omni", "\u203A", false, v -> {
-            ref[0].dismiss();
-            activeTab = 3;
-            render();
-        }));
-        box.addView(glassOptionRow("\uD83D\uDCB0  Tambah Pemasukan", "\u203A", false, v -> {
-            ref[0].dismiss();
-            transactionDialog("IN");
-        }));
-        box.addView(glassOptionRow("\uD83E\uDDFE  Tambah Pengeluaran", "\u203A", false, v -> {
-            ref[0].dismiss();
-            transactionDialog("OUT");
-        }));
-        box.addView(glassOptionRow("\u2708\uFE0F  Transfer Antar Mata Uang", "\u203A", false, v -> {
-            ref[0].dismiss();
-            transferDialog();
-        }));
-        box.addView(glassOptionRow("\uD83D\uDCB1  Kalkulator Kurs", "\u203A", false, v -> {
-            ref[0].dismiss();
-            showConverterDialog();
-        }));
-
-        ref[0] = createGlassDialog("Aksi Cepat", "Pilih fitur atau transaksi", box, null, null, null, null);
-        ref[0].show();
-    }
-
-    void showCurrencySelector() {
-        String current = getDisplayCurrency();
-        LinearLayout box = column();
-        final Dialog[] ref = new Dialog[1];
-
-        for (String c : currencies) {
-            boolean isSel = c.equals(current);
-            box.addView(glassOptionRow(flagFor(c) + "   " + c, isSel ? "\u2713 Aktif" : "", isSel, v -> {
-                prefs.edit().putString("display_cur", c).apply();
-                ref[0].dismiss();
-                render();
-            }));
-        }
-
-        ref[0] = createGlassDialog("Pilih Mata Uang Utama", "Total aset akan dikonversi ke mata uang ini", box, null, null, null, null);
-        ref[0].show();
-    }
-
-    void showConverterDialog() {
-        LinearLayout box = column();
-        box.addView(glassFieldLabel("NOMINAL"));
-        EditText amtInput = glassInput("Contoh: 100", "100", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        box.addView(amtInput);
-
-        LinearLayout spRow = row();
-        Spinner spFrom = glassSpinner(currencies);
-        spFrom.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        spRow.addView(spFrom);
-
-        TextView arrow = label("  \u2192  ", 18, Color.parseColor("#93C5FD"), true);
-        spRow.addView(arrow);
-
-        Spinner spTo = glassSpinner(currencies);
-        spTo.setSelection(1);
-        spTo.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        spRow.addView(spTo);
-        box.addView(spRow);
-
-        TextView resView = label("", 22, Color.WHITE, true);
-        resView.setGravity(Gravity.CENTER);
-        resView.setBackground(roundedBg(Color.parseColor("#2B3B82F6"), 16, Color.parseColor("#6693C5FD"), 1));
-        resView.setPadding(dp(12), dp(16), dp(12), dp(16));
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        rlp.topMargin = dp(10);
-        resView.setLayoutParams(rlp);
-        box.addView(resView);
-
-        Runnable calc = () -> {
-            try {
-                double val = Double.parseDouble(amtInput.getText().toString().replace(",", "").trim());
-                String f = spFrom.getSelectedItem().toString();
-                String t = spTo.getSelectedItem().toString();
-                resView.setText(formatMoney(convertCurrency(val, f, t), t));
-            } catch (Exception e) {
-                resView.setText("0");
-            }
-        };
-        calc.run();
-
-        amtInput.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { calc.run(); }
-            @Override public void afterTextChanged(Editable s) {}
-        });
-        AdapterView.OnItemSelectedListener spListen = new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> p, View v, int pos, long id) { calc.run(); }
-            @Override public void onNothingSelected(AdapterView<?> p) {}
-        };
-        spFrom.setOnItemSelectedListener(spListen);
-        spTo.setOnItemSelectedListener(spListen);
-
-        final Dialog[] ref = new Dialog[1];
-        ref[0] = createGlassDialog("Konversi Mata Uang", "Hitung kurs instan offline", box,
-                "Ubah Kurs", () -> {
-                    ref[0].dismiss();
-                    showRateSettingsDialog();
-                },
-                "Selesai", () -> ref[0].dismiss());
-        ref[0].show();
-    }
-
-    void showRateSettingsDialog() {
-        LinearLayout box = column();
-        box.addView(glassFieldLabel("1 MYR KE IDR"));
-        EditText idrRate = glassInput("3650", String.valueOf(prefs.getFloat("rate_myr_idr", 3650f)),
-                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        box.addView(idrRate);
-
-        box.addView(glassFieldLabel("1 USD KE MYR"));
-        EditText usdRate = glassInput("4.45", String.valueOf(prefs.getFloat("rate_usd_myr", 4.45f)),
-                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        box.addView(usdRate);
-
-        box.addView(glassFieldLabel("1 SGD KE MYR"));
-        EditText sgdRate = glassInput("3.32", String.valueOf(prefs.getFloat("rate_sgd_myr", 3.32f)),
-                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        box.addView(sgdRate);
-
-        final Dialog[] ref = new Dialog[1];
-        ref[0] = createGlassDialog("Pengaturan Kurs", "Sesuaikan nilai tukar mata uang", box, null, null, "Simpan", () -> {
-            try {
-                float rIdr = Float.parseFloat(idrRate.getText().toString().trim());
-                float rUsd = Float.parseFloat(usdRate.getText().toString().trim());
-                float rSgd = Float.parseFloat(sgdRate.getText().toString().trim());
-                if (rIdr > 0 && rUsd > 0 && rSgd > 0) {
-                    prefs.edit()
-                            .putFloat("rate_myr_idr", rIdr)
-                            .putFloat("rate_usd_myr", rUsd)
-                            .putFloat("rate_sgd_myr", rSgd)
-                            .apply();
-                    ref[0].dismiss();
+                mlp.bottomMargin = dp(6);
+                modeRow.setLayoutParams(mlp);
+
+                TextView mTxt = label("\uD83C\uDFA8 Mode Buat / Edit Gambar AI Aktif", 11, PURPLE_ACCENT, true);
+                mTxt.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                modeRow.addView(mTxt);
+
+                TextView mClose = label("\u2715", 12, PURPLE_ACCENT, true);
+                mClose.setPadding(dp(8), dp(2), dp(4), dp(2));
+                mClose.setOnClickListener(v -> {
+                    imageModeActive = false;
                     render();
-                }
-            } catch (Exception ignored) {
-                Toast.makeText(this, "Masukkan angka kurs yang valid", Toast.LENGTH_SHORT).show();
-            }
-        });
-        ref[0].show();
-    }
-
-    void showGoalBudgetDialog(boolean isGoal) {
-        String disp = getDisplayCurrency();
-        float curVal = isGoal ? prefs.getFloat("savings_goal", 1000f) : prefs.getFloat("monthly_budget", 500f);
-
-        LinearLayout box = column();
-        box.addView(glassFieldLabel("NOMINAL DALAM " + disp));
-        EditText input = glassInput("Masukkan nominal", String.valueOf(curVal),
-                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        box.addView(input);
-
-        final Dialog[] ref = new Dialog[1];
-        ref[0] = createGlassDialog(
-                isGoal ? "Target Tabungan" : "Budget Pengeluaran",
-                isGoal ? "Tentukan target saldo impian Anda" : "Atur batas pengeluaran bulanan",
-                box, null, null, "Simpan", () -> {
-                    try {
-                        float val = Float.parseFloat(input.getText().toString().trim());
-                        if (val > 0) {
-                            prefs.edit().putFloat(isGoal ? "savings_goal" : "monthly_budget", val).apply();
-                            ref[0].dismiss();
-                            render();
-                        }
-                    } catch (Exception ignored) {
-                        Toast.makeText(this, "Masukkan angka lebih dari 0", Toast.LENGTH_SHORT).show();
-                    }
                 });
-        ref[0].show();
-    }
-
-    void showAnalyticsDialog(WalletSummary summary) {
-        String disp = getDisplayCurrency();
-        LinearLayout box = column();
-
-        LinearLayout statCard = row();
-        statCard.setBackground(roundedBg(Color.parseColor("#1AFFFFFF"), 14, Color.parseColor("#33FFFFFF"), 1));
-        statCard.setPadding(dp(12), dp(12), dp(12), dp(12));
-
-        LinearLayout inCol = column();
-        inCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        inCol.addView(label("PEMASUKAN", 10, Color.parseColor("#93C5FD"), true));
-        inCol.addView(label(formatMoney(summary.totalInConverted, disp), 14, Color.parseColor("#34D399"), true));
-        statCard.addView(inCol);
-
-        LinearLayout outCol = column();
-        outCol.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        outCol.addView(label("PENGELUARAN", 10, Color.parseColor("#93C5FD"), true));
-        outCol.addView(label(formatMoney(summary.totalOutConverted, disp), 14, Color.parseColor("#FB7185"), true));
-        statCard.addView(outCol);
-        box.addView(statCard);
-
-        TextView catHdr = label("PENGELUARAN PER KATEGORI", 11, Color.parseColor("#93C5FD"), true);
-        catHdr.setPadding(0, dp(14), 0, dp(4));
-        box.addView(catHdr);
-
-        if (summary.expenseByCat.isEmpty()) {
-            TextView empty = label("Belum ada data pengeluaran.", 12, Color.parseColor("#CBD5E1"), false);
-            empty.setPadding(0, dp(6), 0, 0);
-            box.addView(empty);
-        } else {
-            for (Map.Entry<String, Double> e : summary.expenseByCat.entrySet()) {
-                int pct = summary.totalOutConverted > 0 ? (int) Math.round((e.getValue() / summary.totalOutConverted) * 100.0) : 0;
-                LinearLayout rowItem = row();
-                LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                );
-                rlp.topMargin = dp(8);
-                rowItem.setLayoutParams(rlp);
-                TextView k = label(e.getKey() + " (" + pct + "%)", 12, Color.WHITE, true);
-                k.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                rowItem.addView(k);
-                rowItem.addView(label(formatMoney(e.getValue(), disp), 12, Color.parseColor("#CBD5E1"), false));
-                box.addView(rowItem);
-                box.addView(progressBar(pct, Color.parseColor("#38BDF8"), true));
-            }
-        }
-
-        final Dialog[] ref = new Dialog[1];
-        ref[0] = createGlassDialog("Laporan & Grafik", "Ringkasan arus kas dalam " + disp, box, null, null, "Tutup", () -> ref[0].dismiss());
-        ref[0].show();
-    }
-
-    void exportSummary(WalletSummary summary) {
-        String disp = getDisplayCurrency();
-        StringBuilder sb = new StringBuilder();
-        sb.append("=== LAPORAN ZULWALLET ===\n");
-        sb.append("Total Aset (").append(disp).append("): ").append(formatMoney(summary.totalAssetConverted, disp)).append("\n");
-        sb.append("Pemasukan: ").append(formatMoney(summary.totalInConverted, disp)).append("\n");
-        sb.append("Pengeluaran: ").append(formatMoney(summary.totalOutConverted, disp)).append("\n\n");
-        sb.append("Riwayat Transaksi:\n");
-        for (TxItem t : summary.allItems) {
-            sb.append(t.created).append(" | ")
-                    .append("IN".equals(t.kind) ? "+" : "-")
-                    .append(formatMoney(t.amount, t.currency))
-                    .append(" | ").append(t.category).append(" - ").append(t.note).append("\n");
-        }
-        Intent send = new Intent(Intent.ACTION_SEND);
-        send.setType("text/plain");
-        send.putExtra(Intent.EXTRA_SUBJECT, "Laporan Keuangan ZULWALLET");
-        send.putExtra(Intent.EXTRA_TEXT, sb.toString());
-        startActivity(Intent.createChooser(send, "Bagikan Laporan ZULWALLET"));
-    }
-
-    // ==================== PIN LOCK FEATURE ====================
-
-    void showPinSetupDialog() {
-        String existing = prefs.getString("pin_code", "");
-        LinearLayout box = column();
-        box.addView(glassFieldLabel("KODE PIN (4 ANGKA)"));
-        EditText pinEdit = glassInput("Masukkan 4 digit PIN baru", "",
-                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        box.addView(pinEdit);
-
-        final Dialog[] ref = new Dialog[1];
-        Runnable disablePin = existing.isEmpty() ? null : () -> {
-            prefs.edit().remove("pin_code").apply();
-            Toast.makeText(this, "Kunci PIN dimatikan", Toast.LENGTH_SHORT).show();
-            ref[0].dismiss();
-            render();
-        };
-
-        ref[0] = createGlassDialog(
-                existing.isEmpty() ? "Aktifkan Kunci PIN" : "Ubah / Matikan PIN",
-                "Lindungi catatan keuangan Anda saat aplikasi dibuka",
-                box,
-                existing.isEmpty() ? null : "Matikan", disablePin,
-                "Simpan PIN", () -> {
-                    String p = pinEdit.getText().toString().trim();
-                    if (p.length() == 4) {
-                        prefs.edit().putString("pin_code", p).apply();
-                        Toast.makeText(this, "Kunci PIN diaktifkan", Toast.LENGTH_SHORT).show();
-                        ref[0].dismiss();
-                        render();
-                    } else {
-                        Toast.makeText(this, "PIN harus tepat 4 angka", Toast.LENGTH_SHORT).show();
-                    }
-                });
-        ref[0].show();
-    }
-
-    void showPinLockScreen() {
-        if (pinOverlay != null) appShell.removeView(pinOverlay);
-        pinInput = "";
-
-        pinOverlay = column();
-        pinOverlay.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-        ));
-        pinOverlay.setBackground(gradientBg(
-                new int[]{Color.parseColor("#0F172A"), Color.parseColor("#1E3A8A"), Color.parseColor("#4C1D95")},
-                0, GradientDrawable.Orientation.TL_BR
-        ));
-        pinOverlay.setGravity(Gravity.CENTER);
-        pinOverlay.setPadding(dp(28), dp(40), dp(28), dp(40));
-
-        IconView shield = new IconView(this, IconView.TYPE_SHIELD, Color.WHITE, Color.parseColor("#33FFFFFF"));
-        shield.setLayoutParams(new LinearLayout.LayoutParams(dp(64), dp(64)));
-        pinOverlay.addView(shield);
-
-        TextView title = label("ZULWALLET Terkunci", 20, Color.WHITE, true);
-        title.setPadding(0, dp(16), 0, dp(6));
-        pinOverlay.addView(title);
-
-        TextView dots = label("\u25CB   \u25CB   \u25CB   \u25CB", 26, Color.WHITE, true);
-        dots.setPadding(0, dp(10), 0, dp(24));
-        pinOverlay.addView(dots);
-
-        TextView msg = label("Masukkan 4 digit PIN Anda", 12, Color.parseColor("#BFDBFE"), false);
-        msg.setPadding(0, 0, 0, dp(18));
-        pinOverlay.addView(msg);
-
-        String[][] keys = {{"1", "2", "3"}, {"4", "5", "6"}, {"7", "8", "9"}, {"C", "0", "\u232B"}};
-        for (String[] rKeys : keys) {
-            LinearLayout kr = row();
-            kr.setGravity(Gravity.CENTER);
-            for (String k : rKeys) {
-                TextView btn = label(k, 22, Color.WHITE, true);
-                btn.setGravity(Gravity.CENTER);
-                btn.setBackground(roundedBg(Color.parseColor("#24FFFFFF"), 50, Color.parseColor("#44FFFFFF"), 1));
-                LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(dp(68), dp(68));
-                klp.setMargins(dp(8), dp(6), dp(8), dp(6));
-                btn.setLayoutParams(klp);
-                btn.setOnClickListener(v -> {
-                    if ("C".equals(k)) pinInput = "";
-                    else if ("\u232B".equals(k)) {
-                        if (!pinInput.isEmpty()) pinInput = pinInput.substring(0, pinInput.length() - 1);
-                    } else if (pinInput.length() < 4) {
-                        pinInput += k;
-                    }
-                    StringBuilder dStr = new StringBuilder();
-                    for (int i = 0; i < 4; i++) {
-                        dStr.append(i < pinInput.length() ? "\u25CF" : "\u25CB");
-                        if (i < 3) dStr.append("   ");
-                    }
-                    dots.setText(dStr.toString());
-
-                    if (pinInput.length() == 4) {
-                        String saved = prefs.getString("pin_code", "");
-                        if (pinInput.equals(saved)) {
-                            pinUnlocked = true;
-                            appShell.removeView(pinOverlay);
-                            pinOverlay = null;
-                            render();
-                        } else {
-                            pinInput = "";
-                            dots.setText("\u25CB   \u25CB   \u25CB   \u25CB");
-                            msg.setText("PIN salah, coba lagi!");
-                            msg.setTextColor(Color.parseColor("#FDA4AF"));
-                        }
-                    }
-                });
-                kr.addView(btn);
-            }
-            pinOverlay.addView(kr);
-        }
-        appShell.addView(pinOverlay);
-    }
-
-    // ==================== TRANSACTIONS ====================
-
-    void transactionDialog(String kind) {
-        boolean isIn = "IN".equals(kind);
-        LinearLayout box = column();
-
-        box.addView(glassFieldLabel("JUMLAH"));
-        EditText amount = glassInput("Contoh: 200", "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        box.addView(amount);
-
-        box.addView(glassFieldLabel("MATA UANG"));
-        Spinner cur = glassSpinner(currencies);
-        box.addView(cur);
-
-        box.addView(glassFieldLabel("KATEGORI"));
-        String[] cats = isIn
-                ? new String[]{"Gaji", "Bisnis", "Hadiah", "Investasi", "Lainnya"}
-                : new String[]{"Makanan", "Transportasi", "Belanja", "Tagihan", "Kesehatan", "Hiburan", "Lainnya"};
-        Spinner cat = glassSpinner(cats);
-        box.addView(cat);
-
-        box.addView(glassFieldLabel("CATATAN"));
-        EditText note = glassInput("Catatan (opsional)", "", InputType.TYPE_CLASS_TEXT);
-        box.addView(note);
-
-        final Dialog[] ref = new Dialog[1];
-        ref[0] = createGlassDialog(
-                isIn ? "Tambah Pemasukan" : "Tambah Pengeluaran",
-                isIn ? "Catat dana masuk ke dompet Anda" : "Catat pengeluaran baru",
-                box, null, null, "Simpan", () -> {
-                    try {
-                        double a = Double.parseDouble(amount.getText().toString().replace(",", "").trim());
-                        if (a <= 0) throw new Exception();
-                        String c = cur.getSelectedItem().toString();
-                        String n = note.getText().toString().trim();
-                        insertTx(kind, a, c, cat.getSelectedItem().toString(), n.isEmpty() ? "Tanpa catatan" : n);
-                        ref[0].dismiss();
-                        render();
-                    } catch (Exception e) {
-                        Toast.makeText(this, "Masukkan jumlah valid lebih dari 0", Toast.LENGTH_SHORT).show();
-                    }
-                });
-        ref[0].show();
-    }
-
-    void transferDialog() {
-        LinearLayout box = column();
-
-        box.addView(glassFieldLabel("DARI MATA UANG"));
-        Spinner fromCur = glassSpinner(currencies);
-        box.addView(fromCur);
-
-        EditText fromAmt = glassInput("Jumlah keluar", "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        box.addView(fromAmt);
-
-        box.addView(glassFieldLabel("KE MATA UANG"));
-        Spinner toCur = glassSpinner(currencies);
-        toCur.setSelection(1);
-        box.addView(toCur);
-
-        EditText toAmt = glassInput("Jumlah diterima (otomatis jika kosong)", "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        box.addView(toAmt);
-
-        box.addView(glassFieldLabel("CATATAN"));
-        EditText note = glassInput("Catatan transfer (opsional)", "", InputType.TYPE_CLASS_TEXT);
-        box.addView(note);
-
-        final Dialog[] ref = new Dialog[1];
-        ref[0] = createGlassDialog("Transfer Antar Mata Uang", "Pindahkan saldo dengan konversi otomatis", box, null, null, "Transfer", () -> {
-            try {
-                double aOut = Double.parseDouble(fromAmt.getText().toString().replace(",", "").trim());
-                if (aOut <= 0) throw new Exception();
-                String cFrom = fromCur.getSelectedItem().toString();
-                String cTo = toCur.getSelectedItem().toString();
-                String toTxt = toAmt.getText().toString().replace(",", "").trim();
-                double aIn = toTxt.isEmpty() ? convertCurrency(aOut, cFrom, cTo) : Double.parseDouble(toTxt);
-                if (aIn <= 0) throw new Exception();
-                String n = note.getText().toString().trim();
-                String base = n.isEmpty() ? (cFrom + " \u2192 " + cTo) : n;
-                insertTx("OUT", aOut, cFrom, "Transfer", "Ke " + cTo + " (" + base + ")");
-                insertTx("IN", aIn, cTo, "Transfer", "Dari " + cFrom + " (" + base + ")");
-                ref[0].dismiss();
-                render();
-            } catch (Exception e) {
-                Toast.makeText(this, "Isi jumlah transfer dengan benar", Toast.LENGTH_SHORT).show();
-            }
-        });
-        ref[0].show();
-    }
-
-    void insertTx(String kind, double amount, String currency, String category, String note) {
-        ContentValues cv = new ContentValues();
-        cv.put("kind", kind);
-        cv.put("amount", amount);
-        cv.put("currency", currency);
-        cv.put("category", category);
-        cv.put("note", note);
-        cv.put("created", new SimpleDateFormat("dd MMM yyyy, HH:mm", Locale.getDefault()).format(new Date()));
-        db.getWritableDatabase().insert("tx", null, cv);
-    }
-
-    // ==================== CUSTOM VECTOR ICON ENGINE ====================
-
-    class IconView extends View {
-        static final int TYPE_MONEY_BAG = 1;
-        static final int TYPE_RECEIPT = 2;
-        static final int TYPE_TRANSFER = 3;
-        static final int TYPE_EXCHANGE = 4;
-        static final int TYPE_SHIELD = 5;
-        static final int TYPE_CHART = 6;
-        static final int TYPE_EXPORT = 7;
-        static final int TYPE_GOAL = 8;
-        static final int TYPE_BUDGET = 9;
-        static final int TYPE_HOME = 10;
-        static final int TYPE_ACTIVITY = 11;
-        static final int TYPE_PROFILE = 12;
-        static final int TYPE_PLUS = 13;
-        static final int TYPE_WALLET = 14;
-        static final int TYPE_AI = 15;
-
-        final int type;
-        final int fgColor;
-        final int bgColor;
-        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final RectF rect = new RectF();
-
-        IconView(Context c, int type, int fgColor, int bgColor) {
-            super(c);
-            this.type = type;
-            this.fgColor = fgColor;
-            this.bgColor = bgColor;
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            float w = getWidth();
-            float h = getHeight();
-            float s = Math.min(w, h);
-            float cx = w / 2f;
-            float cy = h / 2f;
-
-            if (bgColor != Color.TRANSPARENT) {
-                p.setStyle(Paint.Style.FILL);
-                p.setColor(bgColor);
-                rect.set(0, 0, w, h);
-                canvas.drawRoundRect(rect, s * 0.30f, s * 0.30f, p);
+                modeRow.addView(mClose);
+                strip.addView(modeRow);
             }
 
-            float u = s * (bgColor == Color.TRANSPARENT ? 0.38f : 0.25f);
-            p.setColor(fgColor);
-            p.setStrokeCap(Paint.Cap.ROUND);
-            p.setStrokeJoin(Paint.Join.ROUND);
+            if (pendingAttachPath != null) {
+                LinearLayout attRow = row();
+                attRow.setBackground(roundedBg(CARD_WHITE, 14, CARD_BORDER, 1));
+                attRow.setPadding(dp(8), dp(7), dp(10), dp(7));
 
-            if (type == TYPE_AI) {
-                p.setStyle(Paint.Style.FILL);
-                Path star = new Path();
-                star.moveTo(cx, cy - u * 0.92f);
-                star.quadTo(cx, cy, cx + u * 0.92f, cy);
-                star.quadTo(cx, cy, cx, cy + u * 0.92f);
-                star.quadTo(cx, cy, cx - u * 0.92f, cy);
-                star.quadTo(cx, cy, cx, cy - u * 0.92f);
-                star.close();
-                canvas.drawPath(star, p);
-
-                float sx = cx + u * 0.58f;
-                float sy = cy - u * 0.58f;
-                float sr = u * 0.28f;
-                Path mini = new Path();
-                mini.moveTo(sx, sy - sr);
-                mini.quadTo(sx, sy, sx + sr, sy);
-                mini.quadTo(sx, sy, sx, sy + sr);
-                mini.quadTo(sx, sy, sx - sr, sy);
-                mini.quadTo(sx, sy, sx, sy - sr);
-                mini.close();
-                canvas.drawPath(mini, p);
-            } else if (type == TYPE_WALLET) {
-                p.setStyle(Paint.Style.FILL);
-                rect.set(cx - u * 0.92f, cy - u * 0.68f, cx + u * 0.85f, cy + u * 0.72f);
-                canvas.drawRoundRect(rect, u * 0.26f, u * 0.26f, p);
-                p.setColor(Color.parseColor("#10B981"));
-                rect.set(cx + u * 0.18f, cy - u * 0.24f, cx + u * 0.96f, cy + u * 0.28f);
-                canvas.drawRoundRect(rect, u * 0.18f, u * 0.18f, p);
-                p.setColor(Color.WHITE);
-                canvas.drawCircle(cx + u * 0.48f, cy + u * 0.02f, u * 0.11f, p);
-            } else if (type == TYPE_MONEY_BAG) {
-                p.setStyle(Paint.Style.FILL);
-                canvas.drawCircle(cx, cy + u * 0.25f, u * 0.82f, p);
-                Path top = new Path();
-                top.moveTo(cx - u * 0.45f, cy - u * 0.9f);
-                top.lineTo(cx + u * 0.45f, cy - u * 0.9f);
-                top.lineTo(cx + u * 0.22f, cy - u * 0.4f);
-                top.lineTo(cx - u * 0.22f, cy - u * 0.4f);
-                top.close();
-                canvas.drawPath(top, p);
-                p.setColor(Color.WHITE);
-                p.setTextSize(u * 0.95f);
-                p.setTypeface(Typeface.DEFAULT_BOLD);
-                p.setTextAlign(Paint.Align.CENTER);
-                canvas.drawText("$", cx, cy + u * 0.58f, p);
-            } else if (type == TYPE_RECEIPT) {
-                p.setStyle(Paint.Style.FILL);
-                rect.set(cx - u * 0.72f, cy - u * 0.85f, cx + u * 0.72f, cy + u * 0.85f);
-                canvas.drawRoundRect(rect, u * 0.22f, u * 0.22f, p);
-                p.setColor(Color.WHITE);
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(s * 0.055f);
-                canvas.drawLine(cx - u * 0.38f, cy - u * 0.25f, cx + u * 0.38f, cy - u * 0.25f, p);
-                canvas.drawLine(cx - u * 0.38f, cy + u * 0.20f, cx + u * 0.15f, cy + u * 0.20f, p);
-            } else if (type == TYPE_TRANSFER) {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(s * 0.065f);
-                Path plane = new Path();
-                plane.moveTo(cx - u * 0.85f, cy - u * 0.15f);
-                plane.lineTo(cx + u * 0.85f, cy - u * 0.75f);
-                plane.lineTo(cx + u * 0.15f, cy + u * 0.85f);
-                plane.lineTo(cx - u * 0.12f, cy + u * 0.12f);
-                plane.close();
-                canvas.drawPath(plane, p);
-            } else if (type == TYPE_EXCHANGE) {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(s * 0.065f);
-                canvas.drawLine(cx - u * 0.75f, cy - u * 0.32f, cx + u * 0.75f, cy - u * 0.32f, p);
-                canvas.drawLine(cx + u * 0.38f, cy - u * 0.68f, cx + u * 0.75f, cy - u * 0.32f, p);
-                canvas.drawLine(cx + u * 0.75f, cy + u * 0.32f, cx - u * 0.75f, cy + u * 0.32f, p);
-                canvas.drawLine(cx - u * 0.38f, cy + u * 0.68f, cx - u * 0.75f, cy + u * 0.32f, p);
-            } else if (type == TYPE_SHIELD) {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(s * 0.065f);
-                Path sh = new Path();
-                sh.moveTo(cx, cy - u * 0.9f);
-                sh.lineTo(cx + u * 0.75f, cy - u * 0.55f);
-                sh.lineTo(cx + u * 0.75f, cy + u * 0.1f);
-                sh.quadTo(cx + u * 0.7f, cy + u * 0.68f, cx, cy + u * 0.95f);
-                sh.quadTo(cx - u * 0.7f, cy + u * 0.68f, cx - u * 0.75f, cy + u * 0.1f);
-                sh.lineTo(cx - u * 0.75f, cy - u * 0.55f);
-                sh.close();
-                canvas.drawPath(sh, p);
-                canvas.drawLine(cx - u * 0.28f, cy + u * 0.05f, cx - u * 0.05f, cy + u * 0.3f, p);
-                canvas.drawLine(cx - u * 0.05f, cy + u * 0.3f, cx + u * 0.35f, cy - u * 0.22f, p);
-            } else if (type == TYPE_CHART) {
-                p.setStyle(Paint.Style.FILL);
-                float bw = u * 0.34f;
-                rect.set(cx - u * 0.75f, cy + u * 0.05f, cx - u * 0.75f + bw, cy + u * 0.8f);
-                canvas.drawRoundRect(rect, bw * 0.3f, bw * 0.3f, p);
-                rect.set(cx - bw / 2f, cy - u * 0.75f, cx + bw / 2f, cy + u * 0.8f);
-                canvas.drawRoundRect(rect, bw * 0.3f, bw * 0.3f, p);
-                rect.set(cx + u * 0.75f - bw, cy - u * 0.35f, cx + u * 0.75f, cy + u * 0.8f);
-                canvas.drawRoundRect(rect, bw * 0.3f, bw * 0.3f, p);
-            } else if (type == TYPE_EXPORT) {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(s * 0.065f);
-                canvas.drawLine(cx, cy + u * 0.35f, cx, cy - u * 0.75f, p);
-                canvas.drawLine(cx - u * 0.38f, cy - u * 0.38f, cx, cy - u * 0.75f, p);
-                canvas.drawLine(cx + u * 0.38f, cy - u * 0.38f, cx, cy - u * 0.75f, p);
-                Path tray = new Path();
-                tray.moveTo(cx - u * 0.75f, cy + u * 0.25f);
-                tray.lineTo(cx - u * 0.75f, cy + u * 0.75f);
-                tray.lineTo(cx + u * 0.75f, cy + u * 0.75f);
-                tray.lineTo(cx + u * 0.75f, cy + u * 0.25f);
-                canvas.drawPath(tray, p);
-            } else if (type == TYPE_GOAL) {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(s * 0.065f);
-                canvas.drawCircle(cx, cy, u * 0.82f, p);
-                canvas.drawCircle(cx, cy, u * 0.42f, p);
-                p.setStyle(Paint.Style.FILL);
-                canvas.drawCircle(cx, cy, u * 0.16f, p);
-            } else if (type == TYPE_BUDGET) {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(s * 0.065f);
-                rect.set(cx - u * 0.85f, cy - u * 0.6f, cx + u * 0.85f, cy + u * 0.6f);
-                canvas.drawRoundRect(rect, u * 0.22f, u * 0.22f, p);
-                canvas.drawLine(cx - u * 0.85f, cy - u * 0.15f, cx + u * 0.85f, cy - u * 0.15f, p);
-            } else if (type == TYPE_HOME) {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(s * 0.09f);
-                Path hPath = new Path();
-                hPath.moveTo(cx - u * 0.85f, cy - u * 0.05f);
-                hPath.lineTo(cx, cy - u * 0.85f);
-                hPath.lineTo(cx + u * 0.85f, cy - u * 0.05f);
-                hPath.moveTo(cx - u * 0.6f, cy - u * 0.1f);
-                hPath.lineTo(cx - u * 0.6f, cy + u * 0.78f);
-                hPath.lineTo(cx + u * 0.6f, cy + u * 0.78f);
-                hPath.lineTo(cx + u * 0.6f, cy - u * 0.1f);
-                canvas.drawPath(hPath, p);
-            } else if (type == TYPE_ACTIVITY) {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(s * 0.085f);
-                rect.set(cx - u * 0.72f, cy - u * 0.82f, cx + u * 0.72f, cy + u * 0.82f);
-                canvas.drawRoundRect(rect, u * 0.18f, u * 0.18f, p);
-                canvas.drawLine(cx - u * 0.35f, cy - u * 0.25f, cx + u * 0.35f, cy - u * 0.25f, p);
-                canvas.drawLine(cx - u * 0.35f, cy + u * 0.22f, cx + u * 0.2f, cy + u * 0.22f, p);
-            } else if (type == TYPE_PROFILE) {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(s * 0.085f);
-                canvas.drawCircle(cx, cy - u * 0.32f, u * 0.38f, p);
-                rect.set(cx - u * 0.72f, cy + u * 0.2f, cx + u * 0.72f, cy + u * 1.15f);
-                canvas.drawArc(rect, 190, 160, false, p);
-            } else if (type == TYPE_PLUS) {
-                p.setStyle(Paint.Style.STROKE);
-                p.setStrokeWidth(s * 0.12f);
-                canvas.drawLine(cx, cy - u * 0.75f, cx, cy + u * 0.75f, p);
-                canvas.drawLine(cx - u * 0.75f, cy, cx + u * 0.75f, cy, p);
-            }
-        }
-    }
-
-    // ==================== UI HELPERS ====================
-
-    int dp(int value) {
-        return Math.round(value * getResources().getDisplayMetrics().density);
-    }
-
-    LinearLayout column() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        return l;
-    }
-
-    LinearLayout row() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.HORIZONTAL);
-        l.setGravity(Gravity.CENTER_VERTICAL);
-        return l;
-    }
-
-    GradientDrawable roundedBg(int color, int radiusDp, int strokeColor, int strokeDp) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(color);
-        d.setCornerRadius(dp(radiusDp));
-        if (strokeDp > 0) d.setStroke(dp(strokeDp), strokeColor);
-        return d;
-    }
-
-    GradientDrawable gradientBg(int[] colors, int radiusDp, GradientDrawable.Orientation orientation) {
-        GradientDrawable d = new GradientDrawable(orientation, colors);
-        if (radiusDp > 0) d.setCornerRadius(dp(radiusDp));
-        return d;
-    }
-
-    TextView label(String text, float sp, int color, boolean bold) {
-        TextView t = new TextView(this);
-        t.setText(text);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        t.setTextColor(color);
-        t.setTypeface(Typeface.DEFAULT, bold ? Typeface.BOLD : Typeface.NORMAL);
-        return t;
-    }
-
-    TextView emptyCard(String message) {
-        TextView t = label(message, 12, TEXT_SECONDARY, false);
-        t.setGravity(Gravity.CENTER);
-        t.setBackground(roundedBg(CARD_WHITE, 16, CARD_BORDER, 1));
-        t.setPadding(dp(16), dp(20), dp(16), dp(20));
-        return t;
-    }
-
-    String flagFor(String cur) {
-        switch (cur) {
-            case "MYR": return "\uD83C\uDDF2\uD83C\uDDFE";
-            case "IDR": return "\uD83C\uDDEE\uD83C\uDDE9";
-            case "USD": return "\uD83C\uDDFA\uD83C\uDDF8";
-            case "SGD": return "\uD83C\uDDF8\uD83C\uDDEC";
-            default: return "\uD83D\uDCB3";
-        }
-    }
-
-    String symbolFor(String cur) {
-        switch (cur) {
-            case "MYR": return "RM ";
-            case "IDR": return "Rp ";
-            case "USD": return "$ ";
-            case "SGD": return "S$ ";
-            default: return cur + " ";
-        }
-    }
-
-    String formatMoney(double amount, String cur) {
-        DecimalFormat df = cur.equals("IDR")
-                ? new DecimalFormat("#,##0")
-                : new DecimalFormat("#,##0.00");
-        return symbolFor(cur) + df.format(amount);
-    }
-
-    static class ModelCallResult {
-        boolean ok;
-        boolean retryOtherModel;
-        String text;
-
-        ModelCallResult(boolean ok, boolean retryOtherModel, String text) {
-            this.ok = ok;
-            this.retryOtherModel = retryOtherModel;
-            this.text = text;
-        }
-    }
-
-    static class WalletSummary {
-        Map<String, Double> balances = new LinkedHashMap<>();
-        Map<String, Double> expenseByCat = new LinkedHashMap<>();
-        List<TxItem> allItems = new ArrayList<>();
-        double totalInConverted = 0;
-        double totalOutConverted = 0;
-        double totalAssetConverted = 0;
-    }
-
-    static class TxItem {
-        long rowId;
-        String kind, currency, category, note, created;
-        double amount;
-
-        TxItem(long rowId, String kind, double amount, String currency, String category, String note, String created) {
-            this.rowId = rowId;
-            this.kind = kind;
-            this.amount = amount;
-            this.currency = currency;
-            this.category = category;
-            this.note = note;
-            this.created = created;
-        }
-    }
-
-    static class ChatMsg {
-        long id;
-        String role, text, created;
-
-        ChatMsg(long id, String role, String text, String created) {
-            this.id = id;
-            this.role = role;
-            this.text = text;
-            this.created = created;
-        }
-    }
-
-    static class WalletDb extends SQLiteOpenHelper {
-        WalletDb(Context c) {
-            super(c, "zulwallet.db", null, 1);
-        }
-
-        @Override
-        public void onCreate(SQLiteDatabase db) {
-            ensureTables(db);
-        }
-
-        @Override
-        public void onOpen(SQLiteDatabase db) {
-            super.onOpen(db);
-            ensureTables(db);
-        }
-
-        void ensureTables(SQLiteDatabase db) {
-            db.execSQL("CREATE TABLE IF NOT EXISTS tx (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, amount REAL, currency TEXT, category TEXT, note TEXT, created TEXT)");
-            db.execSQL("CREATE TABLE IF NOT EXISTS ai_chat (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT, text TEXT, created TEXT)");
-            db.execSQL("CREATE TABLE IF NOT EXISTS debts (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, person TEXT, amount REAL, currency TEXT, created TEXT)");
-            db.execSQL("CREATE TABLE IF NOT EXISTS todos (id INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT, done INTEGER, created TEXT)");
-        }
-
-        @Override
-        public void onUpgrade(SQLiteDatabase db, int oldV, int newV) {
-        }
-    }
-}
+                if (pendingAttachIsImage) {
+                    Bitmap thumb = loadScaledBitmap(pendingAttachPath, 200);
+                    if (thumb != null) {
+                        ImageView iv = new ImageView(this);
+                        iv.setImageBitmap(thumb);
+                        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(40), dp(40));
+                        ilp.rightMargin = dp(10);
+                        iv.setLayoutParams(ilp);
+                        iv.setOnClickListener(v -> showPhotoStudioEditor(pendingAttachPath));
+                        attRow.addView(iv);
+                    }
+                } else {
+                    TextView fileBadge = label("\uD83D\uDCC4", 18, BLUE_PRIMARY, false);
+                    fileBadge.setGravity(Gravity.CENTER);
+                    fileBadge.setBackground
